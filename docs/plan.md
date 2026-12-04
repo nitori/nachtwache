@@ -1,0 +1,556 @@
+# nachtwache — Project Plan
+
+Status: draft, nothing implemented yet. The endpoint reference is in [api.md](api.md).
+
+## 1. What it is
+
+nachtwache crawls websites from front to end, re-scans every page about once a
+day, runs each response through a set of checkers, and exposes the results
+(pages, issues, states) through a JSON API for an existing dashboard.
+
+| Topic      | Decision                                                              |
+|------------|-----------------------------------------------------------------------|
+| Scale      | ~30–50 sites, up to ~100. Mostly TYPO3 and WordPress.                 |
+| Fetching   | Plain HTTP with `reqwest`. No JavaScript rendering.                   |
+| Deployment | One self-hosted binary: crawler and API in one process, one SQLite file in `var/`. |
+| Pace       | One request per site every 30–60 s. Sites are crawled side by side.   |
+| Output     | JSON API. Optional email digest.                                      |
+
+Not in scope: uptime monitoring (a separate Uptime Kuma instance does that).
+Not in the first version: checking external links, checking assets (images,
+CSS, JS), TLS/DNS checks.
+
+## 2. Concepts
+
+### Site
+The root of everything. A site is bound to an **origin** (scheme + host + port,
+as browsers define it). Any URL given on creation is reduced to its origin, and
+a missing scheme means `https://`. Only URLs of that origin are crawled.
+
+Per-site settings:
+- `expect_noindex`: for development and staging sites. `noindex` pages are then
+  normal, and a page that is *indexable* is reported instead.
+- `always_scan`: paths that are scanned every day no matter what. Contains `/`
+  on creation.
+- `exclude_patterns`, `ignore_query_params`, `max_pages`: keep the crawl out of
+  endless URL spaces (calendars, search, faceted filters).
+- `error_patterns`: extra text patterns to report, for sites with a custom error message.
+- `disabled_checks`: checker ids to switch off for this site.
+
+### Page
+One URL of the site, stored as path + query (the origin is on the site).
+Fragments are dropped. A page remembers **where it was found**:
+
+| `source_kind` | Meaning                                              |
+|---------------|------------------------------------------------------|
+| `seed`        | From the `always_scan` list. Never scrapped.         |
+| `link`        | Found as a link on `source_page_id`.                 |
+| `redirect`    | `source_page_id` redirected to it.                   |
+| `sitemap`     | Listed in a sitemap (and not found another way first). |
+
+The source is set once, by whoever finds the page first. A later sighting on
+another page does not change it.
+
+### Issue
+Something a checker found on a page (or on the site as a whole). An issue has a
+`kind` (`not_found`, `noindex`, `typo3_oops`, …) and a `severity`
+(`error`, `warning`, `info`). It stays open as long as scans keep finding it and
+is resolved by the first scan that doesn't.
+
+### Tag
+The tags of a page are simply the kinds of its open issues. A page with no open
+`error` or `warning` issue has the tag `ok`. `info` issues (e.g. `redirect`)
+are tags without being problems. The dashboard filters and groups pages by tag.
+
+## 3. Crawling
+
+### Discovery
+1. A new site starts with its `always_scan` pages (just `/`).
+2. Once a day the site's `robots.txt` is read for `Sitemap:` lines, and
+   `/sitemap.xml` is tried as a fallback. Sitemap indexes and `.xml.gz` are
+   followed. Listed URLs of the site's origin are added as pages. The sitemap
+   only helps find pages faster; the crawl works without one.
+3. Every scanned HTML page is searched for `<a href>` links. Same-origin
+   targets that aren't known yet become pages with this page as their source.
+4. A redirect is not followed automatically. The redirecting page is stored
+   with its target, and a same-origin target becomes a page of its own with
+   source kind `redirect`. Chains and loops then show up as plain data.
+5. Non-HTML targets (PDFs and the like) are requested, their status is
+   recorded, and the body is not downloaded.
+
+### Scrapping pages
+The page list should only hold URLs that are still reachable through the site.
+
+- When a page is scanned **successfully** (2xx, HTML parsed), every page whose
+  source is this page and whose link is no longer on it is scrapped.
+- A page with source kind `sitemap` is scrapped when it disappears from the sitemap.
+- Scrapping a page also scraps the pages that were found through it (their
+  source is gone), down the whole subtree. `seed` pages are never scrapped.
+- A scrapped page may still be linked from somewhere else. It is then added
+  again when that other page is next scanned, which can take up to a day.
+- A failed scan of the source (5xx, timeout, temporary page) scraps nothing.
+  A source that returns 404/410 on two scans in a row has its subtree scrapped.
+
+Scrapped pages and their issues are deleted, not archived.
+
+### Scheduling
+There is no daily batch. Every page has a `next_scan_at`, and each site has its
+own worker that repeats:
+
+1. Wait until the site's interval has passed (random 30–60 s by default).
+2. Take the page that is due (`next_scan_at <= now`) with the highest priority.
+3. Fetch it, check it, store the result, set `next_scan_at = now + 24 h`.
+4. If nothing is due, the site is `idle` until the next page becomes due.
+
+A site with 24 pages is therefore done in about 20 minutes and then idle for
+the rest of the day. A new page is due immediately, so a new site is crawled in
+one go.
+
+**Priority** when more pages are due than fit (large sites):
+
+1. `always_scan` pages
+2. pages with open issues, and pages being retried
+3. pages never scanned
+4. pages that had issues in the past
+5. everything else, longest-waiting first
+
+At 30–60 s per request a site gets about 1 900 scans a day. A larger site
+simply rotates through group 5 over several days.
+
+**Across sites**: all site workers run at the same time. Two limits apply:
+a global cap on concurrent requests, and a minimum gap between two requests to
+the same IP address (default 5 s), so that many sites on one server don't add
+up to a burst.
+
+### Temporary faults and throttling
+
+| Response                                         | Page                                   | Site                          |
+|--------------------------------------------------|----------------------------------------|-------------------------------|
+| 429                                              | retry after `Retry-After` (max 1 h)    | interval doubled              |
+| 5xx, 408, timeout, connection or TLS error       | retry after 5 min, 30 min, 2 h         | interval doubled after 3 in a row |
+| TYPO3 "Page is being generated" (see §4)         | retry after 60 s                       | —                             |
+| WordPress maintenance page (see §4)              | retry after 5 min                      | —                             |
+| 4xx other than 408/429                           | final result, issue opened             | —                             |
+
+- After the last retry fails, the fault becomes a normal issue (`http_5xx`,
+  `fetch_failed`) and the page goes back to the daily rhythm.
+- The doubled interval is capped at 10 min and halves again after 10 clean
+  responses. While it is above normal the site's state is `throttled`.
+- If the `always_scan` pages can't be reached at all, a site-level
+  `site_unreachable` issue is opened.
+
+### States
+States are derived from the stored columns instead of being written on every
+step, so a crash can't leave anything stuck in "fetching".
+
+Site:
+
+| State       | Meaning                                                        |
+|-------------|----------------------------------------------------------------|
+| `crawling`  | Pages are due and being worked through.                        |
+| `idle`      | Nothing is due. `next_due_at` says when work resumes.          |
+| `throttled` | Crawling at a reduced pace after 429s or server errors.        |
+| `stopped`   | Stopped through the API. Stays stopped until started again.    |
+
+Page:
+
+| State      | Meaning                                            |
+|------------|----------------------------------------------------|
+| `queued`   | Due for a scan (new, or its 24 h are over).        |
+| `fetching` | Request in flight.                                 |
+| `retrying` | Hit a temporary fault, waiting for the next attempt. |
+| `done`     | Scanned, not due yet.                              |
+
+## 4. Checkers
+
+The pipeline for one page:
+
+```
+fetch ──▶ PageContext ──▶ parse HTML once ──▶ checkers (in order) ──▶ findings
+                                         └──▶ link extraction ──▶ new pages / scrapping
+```
+
+`PageContext` holds the URL, status, headers, body, timing, the parsed document
+(if HTML) and the site settings. Every checker gets a reference to it and adds
+zero or more findings:
+
+```rust
+trait Checker: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn check(&self, page: &PageContext, out: &mut Vec<Finding>);
+}
+```
+
+Parsing and all checkers run together in one `spawn_blocking` call. Running
+checkers in parallel isn't worth it: each takes microseconds on a parsed page,
+and the crawl does one page per site every 30 s.
+
+After the checkers have run, the findings are compared with the page's open
+issues: new ones are opened, known ones get a fresh `last_seen_at`, and open
+issues that weren't found again are resolved.
+
+### First set
+
+| Kind                 | Severity | Detects                                                                 |
+|----------------------|----------|-------------------------------------------------------------------------|
+| `not_found`          | error    | 404 or 410                                                              |
+| `http_4xx`           | error    | other 4xx (401/403 as warning)                                          |
+| `http_5xx`           | error    | 5xx that survived the retries                                           |
+| `fetch_failed`       | error    | DNS, connection, TLS or timeout failure that survived the retries       |
+| `broken_link`        | error    | set on the **source page** of a `not_found`/`http_4xx`/`http_5xx` page, naming the target |
+| `link_to_redirect`   | warning  | set on the **source page** when the URL it links to redirects (e.g. a link without the trailing slash), naming the link and the target |
+| `link_not_canonical` | warning  | set on the **source page** when the URL it links to has a same-origin canonical that differs from the link, naming both |
+| `redirect`           | info     | page redirects (target in the details)                                  |
+| `redirect_external`  | info     | page redirects to another origin                                        |
+| `noindex`            | warning  | `noindex` in meta robots or `X-Robots-Tag` (not reported with `expect_noindex`) |
+| `indexable`          | warning  | page is indexable although the site has `expect_noindex`                |
+| `canonical_external` | warning  | canonical points to another origin (staging URL leaking into production) |
+| `typo3_oops`         | error    | "Oops, an error occurred!" anywhere in the page                         |
+| `typo3_t3_link`      | error    | `href`/`src` starting with `t3://` (link output without RTE processing) |
+| `typo3_exception`    | error    | TYPO3 debug exception page ("Uncaught TYPO3 Exception")                 |
+| `php_error`          | error    | PHP error output: `<b>Fatal error</b>:`, `<b>Warning</b>:`, `<b>Notice</b>:`, `<b>Deprecated</b>:`, `Parse error`, Xdebug tables |
+| `wp_critical_error`  | error    | "There has been a critical error on this website."                      |
+| `wp_db_error`        | error    | "Error establishing a database connection", "WordPress database error"  |
+| `custom_pattern`     | error    | a match of the site's `error_patterns`                                  |
+| `empty_page`         | warning  | 200 with an empty or nearly empty body                                  |
+| `not_html`           | info     | non-HTML target                                                         |
+
+Notes on the two link checks:
+- Like `broken_link`, they are found when the *target* is scanned and are set
+  on its one source page. They go away when the source drops or corrects the
+  link (the old target is then scrapped).
+- URLs are compared after normalization, so a fragment or an ignored query
+  parameter is not a difference. A trailing slash is.
+- If the source is a sitemap, the issue is site-level ("sitemap lists a
+  redirecting / non-canonical URL"). `seed` pages have no source and get neither.
+- A canonical to another origin is `canonical_external` only, not both.
+- Several pages sharing one canonical is **not** checked.
+- `link_not_canonical` can be legitimate: in a shop, every category link to an
+  article whose canonical is the plain article URL is a link to a non-canonical
+  URL. A sloppy link and a deliberate variant can't be told apart
+  automatically, so it is a warning, and the deliberate cases are silenced with
+  ignore rules (see below).
+
+### Ignore rules
+Any issue can be legitimate on a particular site: a `noindex` imprint page, a
+deliberate non-canonical link. An **ignore rule** silences issues of one `kind`
+for:
+- one page (exact path), or
+- all pages matching a path pattern (regex), e.g. `^/kategorie/`,
+- optionally narrowed to one fingerprint (for link issues: one link target).
+
+To switch a kind off for the whole site, use `disabled_checks`.
+
+Ignored issues are still recorded, with `ignored` set. They don't count as
+errors or warnings, don't appear as tags, aren't in the default lists and
+aren't emailed, but they can be listed, so nothing is hidden for good. Deleting
+a rule brings its issues back at once.
+
+Rules match by path, not by page id, so they survive a page being scrapped and
+found again. For the link issues, the path is that of the page carrying the
+issue (the source page).
+
+Site-level issues (no page): `site_unreachable`, `robots_disallow_all`
+(`Disallow: /` for all agents, not reported with `expect_noindex`),
+`origin_redirect` (the front page redirects to another origin, e.g. to `www.`,
+so the site was probably created with the wrong origin), `sitemap_invalid`.
+
+### TYPO3 details (from the TYPO3 sources)
+- **Oops**: the default text of the content exception handler is
+  `Oops, an error occurred! Code: %s` (v9–v12) and
+  `Oops, an error occurred! Request: {requestId}` (v13). The full-page
+  production error uses the title `Oops, an error occurred!`. TYPO3 4.x spells
+  it `Oops, an error occured!`. The checker matches
+  `Oops, an error occurr?ed` case-insensitively and puts the code or request id
+  into the issue details. The text can be changed per site through
+  `config.contentObjectExceptionHandler.errorMessage`, which is what
+  `error_patterns` is for.
+- **Page is being generated**: TYPO3 up to 7.6 answers with status 503,
+  `Retry-After: 3600`, a `<meta http-equiv="refresh" content="10">` and the
+  text `<strong>Page is being generated.</strong>` while another process
+  renders the page. The temporary cache entry lives about 30 s. The text is
+  configurable (`config.message_page_is_being_generated`), so detection uses
+  the 503 plus the meta refresh as well as the default text. The page is
+  retried after 60 s and the `Retry-After` of one hour is ignored. TYPO3 8.7
+  and later no longer do this.
+- **WordPress maintenance**: during updates WordPress answers 503 with
+  "Briefly unavailable for scheduled maintenance. Check back in a minute."
+  This is retried after 5 min.
+
+### Candidates for later
+Missing `<title>`, slow responses, mixed content, links to development hosts
+(`localhost`, `*.ddev.site`), old `<link 123>` RTE tags in the output,
+soft 404s (200 with a "not found" page), pages listed in the sitemap that are
+broken or `noindex` (already visible through the `in_sitemap` filter).
+
+## 5. Data model
+
+SQLite through `sqlx`, migrations embedded in the binary. Timestamps are unix
+seconds (`INTEGER`), which keeps the "what is due" query simple. The API
+returns them as RFC 3339.
+
+```sql
+CREATE TABLE sites (
+    id                  INTEGER PRIMARY KEY,
+    origin              TEXT NOT NULL UNIQUE,      -- https://www.example.org
+    name                TEXT NOT NULL,
+    expect_noindex      INTEGER NOT NULL DEFAULT 0,
+    stopped             INTEGER NOT NULL DEFAULT 0,
+
+    -- settings
+    interval_min_s      INTEGER NOT NULL DEFAULT 30,
+    interval_max_s      INTEGER NOT NULL DEFAULT 60,
+    max_pages           INTEGER NOT NULL DEFAULT 5000,
+    exclude_patterns    TEXT NOT NULL DEFAULT '[]', -- JSON array of regexes on path+query
+    ignore_query_params TEXT NOT NULL DEFAULT '[]', -- JSON array, e.g. ["utm_*","fbclid"]
+    error_patterns      TEXT NOT NULL DEFAULT '[]', -- JSON array of regexes
+    disabled_checks     TEXT NOT NULL DEFAULT '[]', -- JSON array of checker ids
+    notify_emails       TEXT NOT NULL DEFAULT '[]', -- JSON array
+
+    -- crawl bookkeeping
+    throttle_factor     INTEGER NOT NULL DEFAULT 1, -- 1 = normal pace, doubled on faults
+    backoff_until       INTEGER,                    -- no requests before this time
+    fault_streak        INTEGER NOT NULL DEFAULT 0,
+    clean_streak        INTEGER NOT NULL DEFAULT 0,
+    last_request_at     INTEGER,
+    sitemap_checked_at  INTEGER,
+
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL
+);
+
+CREATE TABLE pages (
+    id              INTEGER PRIMARY KEY,
+    site_id         INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+    path            TEXT NOT NULL,                  -- path + query, e.g. /produkte/?page=2
+
+    -- where it was found
+    source_kind     TEXT NOT NULL,                  -- seed | link | redirect | sitemap
+    source_page_id  INTEGER REFERENCES pages(id) ON DELETE CASCADE,
+    source_url      TEXT,                           -- sitemap URL for source_kind = sitemap
+    always_scan     INTEGER NOT NULL DEFAULT 0,
+    in_sitemap      INTEGER NOT NULL DEFAULT 0,
+    discovered_at   INTEGER NOT NULL,
+
+    -- scheduling
+    next_scan_at    INTEGER NOT NULL,               -- due when <= now
+    attempt         INTEGER NOT NULL DEFAULT 0,     -- > 0 while retrying
+    last_scanned_at INTEGER,
+    scan_count      INTEGER NOT NULL DEFAULT 0,
+    not_found_streak INTEGER NOT NULL DEFAULT 0,
+
+    -- result of the last scan
+    status          INTEGER,                        -- HTTP status, NULL if the fetch failed
+    fetch_error     TEXT,                           -- e.g. "timeout", "dns"
+    content_type    TEXT,
+    redirect_to     TEXT,                           -- absolute URL
+    response_ms     INTEGER,
+    title           TEXT,
+    indexable       INTEGER,                        -- NULL for non-HTML
+
+    -- issue summary, kept in sync by the issue code
+    open_errors     INTEGER NOT NULL DEFAULT 0,
+    open_warnings   INTEGER NOT NULL DEFAULT 0,
+    had_issues      INTEGER NOT NULL DEFAULT 0,
+
+    UNIQUE (site_id, path)
+);
+CREATE INDEX pages_due    ON pages (site_id, next_scan_at);
+CREATE INDEX pages_source ON pages (source_page_id);
+
+CREATE TABLE issues (
+    id              INTEGER PRIMARY KEY,
+    site_id         INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+    page_id         INTEGER REFERENCES pages(id) ON DELETE CASCADE, -- NULL = site-level
+    kind            TEXT NOT NULL,                  -- not_found, noindex, typo3_oops, …
+    severity        TEXT NOT NULL,                  -- error | warning | info
+    fingerprint     TEXT NOT NULL DEFAULT '',       -- tells apart several issues of one kind
+                                                    -- on one page (broken_link: target path)
+    message         TEXT NOT NULL,
+    details         TEXT NOT NULL DEFAULT '{}',     -- JSON: status, matched text, target, …
+    related_page_id INTEGER REFERENCES pages(id) ON DELETE CASCADE, -- broken_link: the target
+    first_seen_at   INTEGER NOT NULL,
+    last_seen_at    INTEGER NOT NULL,
+    resolved_at     INTEGER,                        -- NULL = open
+    ignored         INTEGER NOT NULL DEFAULT 0,     -- matched by an ignore rule
+    notified_at     INTEGER
+);
+
+CREATE TABLE ignore_rules (
+    id              INTEGER PRIMARY KEY,
+    site_id         INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+    kind            TEXT NOT NULL,
+    path            TEXT,                           -- exact page path, or
+    path_pattern    TEXT,                           -- regex on the page path (one of the two is set)
+    fingerprint     TEXT,                           -- NULL = any
+    note            TEXT NOT NULL DEFAULT '',
+    created_at      INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX issues_open ON issues (site_id, ifnull(page_id, 0), kind, fingerprint)
+    WHERE resolved_at IS NULL;
+CREATE INDEX issues_page ON issues (page_id, resolved_at);
+CREATE INDEX issues_kind ON issues (site_id, kind) WHERE resolved_at IS NULL;
+```
+
+Notes:
+- **Scrapping is a delete.** `source_page_id … ON DELETE CASCADE` removes the
+  whole subtree, and the issues of those pages with it. The `broken_link`
+  issue on a source page goes away when its target page is deleted
+  (`related_page_id`).
+- **Sources form a tree.** A page's source always existed before the page, so
+  there are no cycles. When a path is added to `always_scan`, its page becomes
+  a `seed` with no source, which takes it out of any subtree.
+- **Tags** need no table: they are the distinct `kind`s of a page's open,
+  non-ignored issues.
+- **`issues.ignored`** is set when an issue is opened and recomputed for the
+  site whenever an ignore rule is created or deleted. `open_errors` and
+  `open_warnings` don't count ignored issues.
+- **States** are computed: site `stopped` → `stopped`; `throttle_factor > 1` or
+  `backoff_until` in the future → `throttled`; any due page → `crawling`;
+  otherwise `idle`. Page `attempt > 0` → `retrying`; `next_scan_at <= now` →
+  `queued`; otherwise `done`. `fetching` comes from the worker's memory.
+- **Resolved issues** are kept for 90 days (configurable) and then pruned.
+  `pages.had_issues` survives the pruning and feeds the scan priority.
+- There is no scan history table. A page stores its last result only.
+
+## 6. Configuration
+
+`nachtwache.toml` holds only what belongs to the installation. Sites and their
+settings live in the database and are managed through the API.
+
+The dashboard is read-only (it has no database, only a cache) and uses only the
+`GET` endpoints. The write endpoints (creating sites, start / stop / rescan,
+ignore rules) are used by a small static admin frontend hosted on a separate
+Apache server (see [frontend.md](frontend.md)), or by hand with curl.
+
+```toml
+[server]
+bind = "127.0.0.1:8080"
+api_tokens = ["env:NACHTWACHE_API_TOKEN", "env:NACHTWACHE_UI_TOKEN"]
+cors_origins = []           # origin of the admin frontend, e.g. https://admin.example.org
+
+[storage]
+database = "var/nachtwache.sqlite"
+
+[crawler]
+user_agent = "nachtwache/0.1"
+max_concurrent_requests = 16
+per_ip_min_gap_s = 5
+request_timeout_s = 30
+max_body_bytes = 5_000_000
+rescan_after_h = 24
+resolved_issue_retention_days = 90
+
+[smtp]                      # optional; no section = no emails
+host = "smtp.example.org"
+port = 587
+username = "env:SMTP_USER"
+password = "env:SMTP_PASSWORD"
+from = "nachtwache <nachtwache@example.org>"
+
+[notifications]
+recipients = []             # receive the digest for all sites
+digest_time = "07:00"
+timezone = "Europe/Berlin"
+```
+
+Email is one daily digest per recipient: the `error` issues opened since the
+last digest, grouped by site. Sites can add recipients of their own.
+
+## 7. Project structure
+
+```
+nachtwache/
+├── Cargo.toml
+├── nachtwache.example.toml
+├── migrations/                 # sqlx migrations
+├── docs/
+│   ├── plan.md
+│   ├── api.md
+│   └── frontend.md
+├── ui/                         # static admin frontend, deployed to a web server
+├── src/
+│   ├── main.rs                 # read config, open DB, start crawler + API
+│   ├── config.rs
+│   ├── app.rs                  # AppState: pool, http client, crawler handle
+│   │
+│   ├── api/
+│   │   ├── mod.rs              # router, auth middleware
+│   │   ├── error.rs            # ApiError → JSON
+│   │   ├── pagination.rs       # Pagination extractor + Paginated<T> envelope for all lists
+│   │   ├── sites.rs            # CRUD, start / rescan / stop
+│   │   ├── pages.rs            # page list, page detail, tags
+│   │   └── issues.rs
+│   │
+│   ├── crawl/
+│   │   ├── supervisor.rs       # one worker per site; reacts to create/delete/start/stop
+│   │   ├── worker.rs           # the per-site loop: wait, pick, scan, store
+│   │   ├── schedule.rs         # "next due page" query, next_scan_at, retries
+│   │   ├── throttle.rs         # per-site backoff, per-IP gate, global semaphore
+│   │   ├── fetch.rs            # reqwest wrapper (no auto-redirect, body limit)
+│   │   ├── links.rs            # link extraction and URL normalization
+│   │   ├── scrap.rs            # removing pages whose source link is gone
+│   │   ├── sitemap.rs          # sitemap, sitemap index, gzip
+│   │   └── robots.rs           # Sitemap: lines, Disallow: /
+│   │
+│   ├── checks/
+│   │   ├── mod.rs              # PageContext, Finding, Checker trait, registry
+│   │   ├── http_status.rs
+│   │   ├── redirect.rs
+│   │   ├── indexing.rs         # noindex / indexable / canonical
+│   │   ├── typo3.rs            # oops, t3://, exception page, "being generated"
+│   │   ├── wordpress.rs
+│   │   ├── php.rs
+│   │   └── content.rs          # empty page, custom patterns
+│   │
+│   ├── issues.rs               # findings → open / touch / resolve, issues on source pages, ignore rules
+│   ├── notify.rs               # daily digest via lettre
+│   └── db/
+│       ├── mod.rs              # pool, WAL, migrations
+│       ├── sites.rs
+│       ├── pages.rs
+│       └── issues.rs
+└── tests/
+    ├── fixtures/               # sample HTML: TYPO3 oops, PHP errors, WP errors, …
+    └── crawl.rs                # crawl a local test server end to end
+```
+
+Dependencies: `tokio`, `axum`, `tower-http`, `reqwest` (rustls), `sqlx`
+(sqlite), `scraper`, `quick-xml`, `flate2`, `url`, `regex`, `serde`,
+`serde_json`, `toml`, `jiff`, `lettre`, `tracing`, `thiserror`, `anyhow`;
+`wiremock` for tests.
+
+## 8. Milestones
+
+1. **Skeleton**: config, database, migrations, API with auth, site CRUD.
+2. **Crawl loop**: worker per site, fetching, link extraction, sources,
+   scrapping, scheduling, retries and throttling; page endpoints and states;
+   start / rescan / stop.
+3. **Checkers**: the pipeline, the first set of checkers, issues, tags,
+   `broken_link` on source pages; issue endpoints and filters.
+4. **Sitemaps and site-level checks**: robots.txt, sitemaps, `in_sitemap`,
+   site-level issues.
+5. **Admin frontend**: the static UI from [frontend.md](frontend.md).
+6. **Email digest** and cleanup jobs (pruning resolved issues).
+
+## 9. Open questions
+
+- **One source per page.** A broken page shows up as `broken_link` on one
+  source page only. If three pages link to it and the first one is fixed, the
+  broken page is scrapped, found again through the second page within a day,
+  and reported there. Storing every link (a `links` table) would report all
+  three at once and scrap pages exactly when the last link is gone, at the
+  cost of a much larger table. The plan follows the single-source design.
+- **Site list from Uptime Kuma.** Uptime itself is covered by a separate
+  Uptime Kuma instance and is not nachtwache's job. An idea, not decided: read
+  Kuma's `/metrics` and create sites from its HTTP monitors (reduced to their
+  origins). If done, it should only ever add sites, never delete them, since
+  deleting loses pages, issues and ignore rules, and it needs a list of
+  excluded origins so that a site deleted by hand is not added again. The
+  dashboard can't do this instead, because it is read-only. The alternatives
+  are a site list in the config file or adding sites by hand through the API.
+- **`stopped` is permanent** until `start` is called. Should it lift itself the
+  next day instead?
+- **External links and assets** are not checked. Broken images would be the
+  most useful addition here.
+- **robots.txt `Disallow`** is not obeyed, since these are our own sites.

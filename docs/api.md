@@ -1,0 +1,408 @@
+# nachtwache — API Plan
+
+Status: draft. Concepts (site, page, issue, tag, states) are defined in
+[plan.md](plan.md#2-concepts).
+
+## Conventions
+
+- **Base path**: `/api/v1`
+- **Auth**: `Authorization: Bearer <token>` on everything except `GET /health`.
+- **Readers and writers**: the dashboard is read-only and uses only the `GET`
+  endpoints. `POST`, `PATCH` and `DELETE` are used by the admin frontend
+  ([frontend.md](frontend.md)) and by scripts.
+- **Format**: JSON. Timestamps are RFC 3339 in UTC. IDs are integers.
+- **Errors**:
+  ```json
+  { "error": "not_found", "message": "site 42 does not exist" }
+  ```
+  with a matching HTTP status. Validation errors (`422`) add
+  `"fields": { "url": "not a valid URL" }`.
+- **Lists**: every endpoint that returns a list is paginated and uses the same
+  envelope, without exception:
+  ```json
+  {
+    "items": [ … ],
+    "total": 1873,
+    "limit": 50,
+    "offset": 50,
+    "links": {
+      "self": "/api/v1/sites/4/pages?has_issues=true&limit=50&offset=50",
+      "prev": "/api/v1/sites/4/pages?has_issues=true&limit=50&offset=0",
+      "next": "/api/v1/sites/4/pages?has_issues=true&limit=50&offset=100"
+    }
+  }
+  ```
+  - Query: `?limit=50&offset=0`. `limit` defaults to 50 and is capped at 500;
+    a larger value is clamped, not rejected.
+  - `total` is the number of items matching the filters, across all pages.
+  - `limit` and `offset` echo the values that were actually applied.
+  - `links.prev` is `null` on the first page and `links.next` is `null` on the
+    last. `self` is always set. A client pages by following `next` until it is
+    `null`.
+  - The links keep all filter and sort parameters of the request and carry the
+    applied `limit` and `offset`. They are paths without scheme and host, so
+    they stay correct behind a reverse proxy; the client resolves them against
+    the base URL it already uses.
+  - Lists are never embedded in other objects. An object that owns a list
+    carries a count, and the list has its own endpoint.
+
+  On the server this is one generic `Paginated<T>` response type and one
+  `Pagination` query extractor shared by all list handlers, so a client needs
+  one piece of paging code as well.
+- **Filters**: plain query parameters. A parameter given several times is
+  OR-ed (`?tag=noindex&tag=not_found`).
+
+## Overview
+
+| Method | Path                                    | Purpose                                         |
+|--------|-----------------------------------------|-------------------------------------------------|
+| GET    | `/health`                               | Liveness, no auth                               |
+|        | **Sites**                               |                                                 |
+| GET    | `/sites`                                | All sites with state and counters               |
+| POST   | `/sites`                                | Create a site                                   |
+| GET    | `/sites/{site_id}`                      | One site                                        |
+| PATCH  | `/sites/{site_id}`                      | Change name or settings                         |
+| DELETE | `/sites/{site_id}`                      | Delete the site with all pages and issues       |
+|        | **Crawl control**                       |                                                 |
+| POST   | `/sites/{site_id}/start`                | Resume a stopped site                           |
+| POST   | `/sites/{site_id}/rescan`               | Scan everything again from now                  |
+| POST   | `/sites/{site_id}/stop`                 | Stop all crawling of the site                   |
+|        | **Inside a site**                       |                                                 |
+| GET    | `/sites/{site_id}/pages`                | Pages, filterable by tag, state, status, …      |
+| GET    | `/sites/{site_id}/pages/{page_id}`      | One page with its issues and source             |
+| POST   | `/sites/{site_id}/pages/{page_id}/rescan` | Scan one page again now                       |
+| GET    | `/sites/{site_id}/tags`                 | Tags with page counts                           |
+| GET    | `/sites/{site_id}/issues`               | Issues of the site                              |
+| POST   | `/sites/{site_id}/issues/{issue_id}/ignore` | Ignore this kind of issue on this page      |
+| GET    | `/sites/{site_id}/ignore-rules`         | Ignore rules of the site                        |
+| POST   | `/sites/{site_id}/ignore-rules`         | Create an ignore rule                           |
+| DELETE | `/sites/{site_id}/ignore-rules/{rule_id}` | Delete an ignore rule                         |
+|        | **Across sites**                        |                                                 |
+| GET    | `/issues`                               | Issues of all sites                             |
+
+---
+
+## Sites
+
+### Site object
+```json
+{
+  "id": 4,
+  "origin": "https://www.example.org",
+  "name": "Example GmbH",
+  "state": "crawling",
+  "expect_noindex": false,
+  "always_scan": ["/"],
+  "settings": {
+    "interval_min_s": 30,
+    "interval_max_s": 60,
+    "max_pages": 5000,
+    "exclude_patterns": ["^/suche/"],
+    "ignore_query_params": ["utm_*", "fbclid", "gclid"],
+    "error_patterns": [],
+    "disabled_checks": [],
+    "notify_emails": []
+  },
+  "crawl": {
+    "pages_total": 1873,
+    "pages_queued": 212,
+    "pages_retrying": 1,
+    "current_page": "/produkte/alpha/",
+    "last_scan_at": "2026-12-04T16:20:00Z",
+    "next_due_at": null,
+    "interval_s": 45,
+    "throttled_until": null
+  },
+  "issues": {
+    "errors": 7,
+    "warnings": 14,
+    "pages_with_issues": 18
+  },
+  "created_at": "2026-12-01T09:00:00Z",
+  "updated_at": "2026-12-03T11:30:00Z"
+}
+```
+
+`state`:
+
+| State       | Meaning                                                              |
+|-------------|----------------------------------------------------------------------|
+| `crawling`  | Pages are due and being scanned.                                     |
+| `idle`      | Nothing is due. `crawl.next_due_at` says when the next page is due.  |
+| `throttled` | Scanning at a reduced pace after 429s or server errors.              |
+| `stopped`   | Stopped through the API until `start` or `rescan` is called.         |
+
+`issues.errors` and `issues.warnings` count open issues, including site-level ones.
+
+### `GET /sites`
+The overview list for the dashboard: every site object with `state`, `crawl`
+and `issues`.
+
+Query: `state`, `has_issues` (bool), `q` (name or origin contains),
+`sort` (`name` default, `-errors`, `-last_scan_at`), `limit`, `offset`.
+
+### `POST /sites`
+```json
+{ "url": "example.org/some/page", "name": "Example GmbH", "expect_noindex": false }
+```
+- `url` is required. It is reduced to its origin, and a missing scheme becomes
+  `https://`. The example above creates `https://example.org`.
+- `name` defaults to the host. `always_scan` defaults to `["/"]`. `settings`
+  may be given in part.
+- Returns `201` with the site object. Crawling starts right away.
+- `409` if a site with that origin already exists.
+
+### `PATCH /sites/{site_id}`
+Any of `name`, `expect_noindex`, `always_scan`, `settings` (merged key by key).
+The origin can't be changed; create a new site instead.
+
+Changing `expect_noindex`, `error_patterns` or `disabled_checks` takes effect
+as pages are scanned again. Call `rescan` to apply it everywhere at once.
+
+### `DELETE /sites/{site_id}`
+`204`. Stops the crawl and deletes all pages and issues of the site.
+
+---
+
+## Crawl control
+
+All three return `200` with the updated site object.
+
+### `POST /sites/{site_id}/start`
+Lifts `stopped`. Pages that became due in the meantime are scanned in the
+normal order.
+
+If the site is not stopped (`crawling`, `idle` or `throttled`), the call is a
+no-op: nothing is rescheduled, and it still returns `200` with the unchanged
+site object. Calling it twice is therefore safe.
+
+### `POST /sites/{site_id}/rescan`
+Forces a complete rescan: every page is due now, retry counters and throttling
+are reset, and the sitemap is read again. Also lifts `stopped`. Known pages and
+open issues are kept and updated as the scan reaches them.
+
+With `{ "forget_pages": true }` all pages and issues are deleted first and the
+site is discovered from scratch.
+
+### `POST /sites/{site_id}/stop`
+Forces a complete stop. The request in flight is aborted, nothing more is
+scanned, and the site stays `stopped` until `start` or `rescan`.
+
+---
+
+## Pages
+
+### Page object
+```json
+{
+  "id": 9131,
+  "site_id": 4,
+  "path": "/produkte/alpha/",
+  "url": "https://www.example.org/produkte/alpha/",
+  "state": "done",
+  "tags": ["noindex", "broken_link"],
+  "status": 200,
+  "fetch_error": null,
+  "content_type": "text/html; charset=utf-8",
+  "redirect_to": null,
+  "response_ms": 312,
+  "title": "Alpha – Example GmbH",
+  "indexable": false,
+  "in_sitemap": true,
+  "always_scan": false,
+  "source": {
+    "kind": "link",
+    "page_id": 9001,
+    "path": "/produkte/"
+  },
+  "open_errors": 1,
+  "open_warnings": 1,
+  "discovered_at": "2026-12-01T09:04:10Z",
+  "last_scanned_at": "2026-12-04T09:12:44Z",
+  "next_scan_at": "2026-12-05T09:12:44Z"
+}
+```
+
+`state`: `queued` (due for a scan), `fetching`, `retrying` (temporary fault,
+waiting for the next attempt), `done`.
+
+`source.kind`: `seed`, `link`, `redirect`, `sitemap`. For `sitemap`, `source`
+holds `url` (the sitemap's URL) instead of `page_id` and `path`.
+
+`tags`: the kinds of the page's open issues, or `["ok"]` when it has no open
+error or warning. Info tags such as `redirect` can appear next to `ok`.
+
+### `GET /sites/{site_id}/pages`
+
+| Param        | Example            | Meaning                                              |
+|--------------|--------------------|------------------------------------------------------|
+| `has_issues` | `true`             | only pages with an open error or warning; `false` = only clean pages. Omit to show all pages. |
+| `tag`        | `noindex`          | pages with this tag (`ok` works too)                 |
+| `severity`   | `error`            | pages with an open issue of this severity            |
+| `state`      | `queued`           | page state                                           |
+| `status`     | `404`, `4xx`       | HTTP status or class of the last scan                |
+| `in_sitemap` | `true`             |                                                      |
+| `source_page_id` | `9001`         | pages that were found on this page                   |
+| `q`          | `/produkte/`       | path contains                                        |
+| `sort`       | `path` (default), `-open_errors`, `-last_scanned_at`, `next_scan_at` |    |
+| `limit`, `offset` |               |                                                      |
+
+The dashboard's default view is `?has_issues=true`; its "show all pages"
+toggle drops the parameter.
+
+### `GET /sites/{site_id}/pages/{page_id}`
+The page object plus:
+```json
+{
+  "children_count": 12,
+  "ignored_issues": 1
+}
+```
+`children_count` is the number of pages found through this page
+(list: `/sites/{site_id}/pages?source_page_id={page_id}`).
+The page's issues are at `/sites/{site_id}/issues?page_id={page_id}`.
+
+### `POST /sites/{site_id}/pages/{page_id}/rescan`
+Makes the page due now, ahead of everything else. For "I fixed it, check
+again". Returns `202` with the page object.
+
+### `GET /sites/{site_id}/tags`
+The groups for the dashboard's filter bar.
+```json
+{
+  "items": [
+    { "tag": "ok",          "severity": null,      "pages": 1855 },
+    { "tag": "not_found",   "severity": "error",   "pages": 4 },
+    { "tag": "broken_link", "severity": "error",   "pages": 3 },
+    { "tag": "typo3_oops",  "severity": "error",   "pages": 1 },
+    { "tag": "noindex",     "severity": "warning", "pages": 14 },
+    { "tag": "redirect",    "severity": "info",    "pages": 31 }
+  ],
+  "total": 6, "limit": 50, "offset": 0,
+  "links": { "self": "/api/v1/sites/4/tags?limit=50&offset=0", "prev": null, "next": null }
+}
+```
+A page with several tags is counted in each of them. The list is short (at most
+one entry per issue kind) but uses the common envelope like every other list.
+Query: `limit`, `offset`.
+
+---
+
+## Issues
+
+### Issue object
+```json
+{
+  "id": 77,
+  "site_id": 4,
+  "page": { "id": 9001, "path": "/produkte/", "url": "https://www.example.org/produkte/" },
+  "kind": "broken_link",
+  "severity": "error",
+  "message": "Links to /produkte/beta/, which returns 404",
+  "details": { "target": "/produkte/beta/", "target_page_id": 9555, "status": 404 },
+  "first_seen_at": "2026-12-03T09:10:00Z",
+  "last_seen_at": "2026-12-04T09:11:02Z",
+  "resolved_at": null,
+  "ignored": false,
+  "ignore_rule_id": null
+}
+```
+`page` is `null` for site-level issues (`site_unreachable`,
+`robots_disallow_all`, `origin_redirect`, `sitemap_invalid`).
+
+`severity`: `error`, `warning`, `info`.
+
+`details` depends on the kind. Examples:
+
+| Kind           | `details`                                                        |
+|----------------|------------------------------------------------------------------|
+| `not_found`    | `{ "status": 404 }`                                              |
+| `http_5xx`     | `{ "status": 502, "attempts": 4 }`                               |
+| `fetch_failed` | `{ "error": "timeout", "attempts": 4 }`                          |
+| `noindex`      | `{ "meta_robots": "noindex,follow", "x_robots_tag": null }`      |
+| `redirect`     | `{ "status": 301, "target": "https://www.example.org/neu/" }`    |
+| `link_to_redirect` | `{ "link": "/produkte", "target_page_id": 9556, "status": 301, "redirects_to": "/produkte/" }` |
+| `link_not_canonical` | `{ "link": "/kategorie/a/artikel-1/", "target_page_id": 9557, "canonical": "/artikel-1/" }` |
+| `typo3_oops`   | `{ "match": "Oops, an error occurred! Code: 2026120409…", "count": 1 }` |
+| `typo3_t3_link`| `{ "links": ["t3://page?uid=42"], "count": 1 }`                  |
+| `php_error`    | `{ "match": "<b>Warning</b>: Undefined variable $x in … on line <b>12</b>" }` |
+
+The full list of kinds is in [plan.md](plan.md#first-set).
+
+### `GET /sites/{site_id}/issues` and `GET /issues`
+
+| Param      | Example         | Meaning                                                |
+|------------|-----------------|--------------------------------------------------------|
+| `site_id`  | `4`             | `/issues` only                                         |
+| `state`    | `open` (default), `resolved`, `all` |                                    |
+| `severity` | `error`         | default: `error` and `warning` (no `info`)             |
+| `kind`     | `typo3_oops`    |                                                        |
+| `page_id`  | `9131`          |                                                        |
+| `scope`    | `site`, `page`  | only site-level or only page issues                    |
+| `ignored`  | `false` (default), `true`, `all` | whether to list ignored issues        |
+| `since`    | `2026-12-04T00:00:00Z` | first seen at or after                          |
+| `sort`     | `-first_seen_at` (default), `-last_seen_at`, `severity` |               |
+| `limit`, `offset` |          |                                                        |
+
+---
+
+## Ignore rules
+
+An ignore rule silences issues of one kind on one page or on all pages matching
+a pattern. Ignored issues stay recorded with `ignored: true`, but they don't
+count, don't appear as tags and aren't in the default lists. See
+[plan.md](plan.md#ignore-rules).
+
+### Ignore rule object
+```json
+{
+  "id": 3,
+  "site_id": 4,
+  "kind": "link_not_canonical",
+  "path": null,
+  "path_pattern": "^/kategorie/",
+  "fingerprint": null,
+  "note": "category links to articles are intended",
+  "matching_issues": 212,
+  "created_at": "2026-12-04T17:00:00Z"
+}
+```
+Exactly one of `path` (one page) and `path_pattern` (regex on the page path) is
+set. `fingerprint` narrows the rule to one occurrence, e.g. one link target.
+`matching_issues` is the number of open issues the rule currently silences.
+
+### `POST /sites/{site_id}/issues/{issue_id}/ignore`
+A shortcut that creates a rule from an issue and returns it (`201`), so the
+caller doesn't have to copy the kind and path by hand.
+
+Body (optional):
+```json
+{ "scope": "page", "note": "…" }
+```
+- `scope: "page"` (default): this kind on this page, e.g. every
+  `link_not_canonical` on `/produkte/`.
+- `scope: "issue"`: only this occurrence (the rule gets the issue's fingerprint).
+
+`409` for site-level issues, which have no page. Use `disabled_checks` for those.
+
+### `GET /sites/{site_id}/ignore-rules`
+Query: `kind`, `limit`, `offset`.
+
+### `POST /sites/{site_id}/ignore-rules`
+Body: `kind` and one of `path` / `path_pattern`; optional `fingerprint`, `note`.
+Returns `201`. Matching open issues are marked ignored at once.
+
+### `DELETE /sites/{site_id}/ignore-rules/{rule_id}`
+`204`. The issues it silenced count again at once.
+
+---
+
+## Not planned yet
+
+- Webhooks to the dashboard (pushing new issues instead of the dashboard
+  asking; not needed while pages are scanned once a day)
+- Scan history per page (a log of past scans for trends and flapping; issues
+  already carry first seen, last seen and resolved times)
+- Importing sites from Uptime Kuma (see the open questions in plan.md)
+
+Uptime is deliberately not part of this API. Uptime Kuma covers it.
