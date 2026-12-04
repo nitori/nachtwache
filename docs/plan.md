@@ -416,7 +416,9 @@ Notes:
 ## 6. Configuration
 
 `nachtwache.toml` holds only what belongs to the installation. Sites and their
-settings live in the database and are managed through the API.
+settings live in the database and are managed through the API. In the container
+the same settings are given as environment variables, which win over the file
+(see [deployment.md](deployment.md)).
 
 The dashboard is read-only (it has no database, only a cache) and uses only the
 `GET` endpoints. The write endpoints (creating sites, start / stop / rescan,
