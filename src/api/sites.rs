@@ -202,6 +202,14 @@ pub(super) fn site_not_found(id: i64) -> ApiError {
     ApiError::not_found(format_args!("site {id}"))
 }
 
+/// Fails with 404 if the site does not exist.
+pub(super) async fn require_site(state: &AppState, site_id: i64) -> ApiResult<()> {
+    match db::sites::get(&state.db, site_id).await? {
+        Some(_) => Ok(()),
+        None => Err(site_not_found(site_id)),
+    }
+}
+
 /// Loads the Site object, or fails with 404.
 async fn load_site(state: &AppState, id: i64) -> ApiResult<SiteResponse> {
     let row = db::sites::get_overview(&state.db, id)

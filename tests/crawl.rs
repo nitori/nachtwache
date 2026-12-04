@@ -3,121 +3,18 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use common::TestApp;
-use common::fixture_site::{FixtureSite, Reply};
+use common::crawl::Crawl;
+use common::fixture_site::Reply;
 use nachtwache::crawl::Crawler;
 use nachtwache::crawl::fetch::Fetcher;
 use nachtwache::crawl::scan::{ScanContext, ScanOutcome};
 use nachtwache::crawl::worker;
 use serde_json::{Value, json};
-
-/// The app, a test website and a nachtwache site pointing at it.
-struct Crawl {
-    app: TestApp,
-    web: FixtureSite,
-    site_id: i64,
-    ctx: ScanContext,
-}
-
-impl Crawl {
-    async fn new() -> Self {
-        Self::with_settings(json!({})).await
-    }
-
-    async fn with_settings(settings: Value) -> Self {
-        let app = TestApp::new().await;
-        let web = FixtureSite::start().await;
-
-        let mut settings = settings;
-        settings["interval_min_s"] = json!(0);
-        settings["interval_max_s"] = json!(0);
-        let (status, site) = app
-            .post(
-                "/api/v1/sites",
-                json!({ "url": web.origin, "settings": settings }),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{site}");
-
-        let ctx = ScanContext {
-            db: app.state.db.clone(),
-            fetcher: Arc::new(Fetcher::new(&app.state.config).expect("fetcher")),
-            rescan_after_s: 86_400,
-        };
-        Self {
-            site_id: site["id"].as_i64().unwrap(),
-            app,
-            web,
-            ctx,
-        }
-    }
-
-    /// Scans until nothing is due. Returns the scanned paths in order.
-    async fn run(&self) -> Vec<String> {
-        let mut scanned = Vec::new();
-        while let Some((page, _)) = self.scan_one().await {
-            scanned.push(page);
-            assert!(scanned.len() < 200, "the crawl does not come to an end");
-        }
-        scanned
-    }
-
-    async fn scan_one(&self) -> Option<(String, ScanOutcome)> {
-        worker::scan_next(&self.ctx, &self.app.state.crawler, self.site_id)
-            .await
-            .expect("scan")
-            .map(|(page, outcome)| (page.path, outcome))
-    }
-
-    /// Makes every page due again, as if a day had passed. Retry counters stay.
-    async fn next_day(&self) {
-        sqlx::query("UPDATE pages SET next_scan_at = unixepoch() WHERE site_id = ?")
-            .bind(self.site_id)
-            .execute(&self.app.state.db)
-            .await
-            .unwrap();
-    }
-
-    fn url(&self, suffix: &str) -> String {
-        format!("/api/v1/sites/{}{suffix}", self.site_id)
-    }
-
-    async fn site(&self) -> Value {
-        self.app.get(&self.url("")).await.1
-    }
-
-    /// All pages of the site by path.
-    async fn pages(&self) -> BTreeMap<String, Value> {
-        let (status, list) = self.app.get(&self.url("/pages?limit=500")).await;
-        assert_eq!(status, StatusCode::OK, "{list}");
-        list["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|page| (page["path"].as_str().unwrap().to_owned(), page.clone()))
-            .collect()
-    }
-
-    async fn paths(&self) -> Vec<String> {
-        self.pages().await.into_keys().collect()
-    }
-
-    async fn list_paths(&self, query: &str) -> Vec<String> {
-        let (status, list) = self.app.get(&self.url(&format!("/pages?{query}"))).await;
-        assert_eq!(status, StatusCode::OK, "{list}");
-        list["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|page| page["path"].as_str().unwrap().to_owned())
-            .collect()
-    }
-}
 
 // --- discovery ------------------------------------------------------------
 
@@ -570,9 +467,24 @@ async fn page_list_filters_and_detail() {
     assert_eq!(crawl.list_paths("state=done").await.len(), 6);
     assert!(crawl.list_paths("state=queued").await.is_empty());
     assert!(crawl.list_paths("state=fetching").await.is_empty());
-    // No checkers yet, so every page is `ok`.
-    assert_eq!(crawl.list_paths("tag=ok").await.len(), 6);
-    assert!(crawl.list_paths("has_issues=true").await.is_empty());
+    // The missing page, and the start page that links to it and to a redirect.
+    assert_eq!(crawl.list_paths("has_issues=true").await, ["/", "/weg/"]);
+    assert_eq!(crawl.list_paths("has_issues=false").await.len(), 4);
+    assert_eq!(crawl.list_paths("tag=ok").await.len(), 4);
+    assert_eq!(crawl.list_paths("tag=not_found").await, ["/weg/"]);
+    assert_eq!(crawl.list_paths("tag=broken_link").await, ["/"]);
+    assert_eq!(crawl.list_paths("tag=redirect").await, ["/alt"]);
+    assert_eq!(
+        crawl.list_paths("tag=not_found&tag=redirect").await,
+        ["/alt", "/weg/"]
+    );
+    assert_eq!(crawl.list_paths("severity=error").await, ["/", "/weg/"]);
+    assert_eq!(crawl.list_paths("severity=warning").await, ["/"]);
+    assert_eq!(crawl.list_paths("severity=info").await, ["/alt"]);
+    assert_eq!(
+        crawl.list_paths("sort=-open_errors&limit=2").await,
+        ["/", "/weg/"]
+    );
     assert!(crawl.list_paths("tag=noindex").await.is_empty());
     assert_eq!(
         crawl

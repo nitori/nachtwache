@@ -11,6 +11,11 @@ pub fn now() -> UnixSeconds {
     Timestamp::now().as_second()
 }
 
+/// Reads an RFC 3339 time (`2026-12-04T16:20:00Z`, any offset).
+pub fn parse_rfc3339(value: &str) -> Option<UnixSeconds> {
+    value.parse::<Timestamp>().ok().map(Timestamp::as_second)
+}
+
 /// A point in time that serializes as RFC 3339 in UTC (`2026-12-04T16:20:00Z`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ApiTime(pub UnixSeconds);
@@ -54,6 +59,17 @@ mod tests {
     fn formats_as_rfc3339_utc() {
         assert_eq!(ApiTime(0).to_string(), "1970-01-01T00:00:00Z");
         assert_eq!(ApiTime(1_796_401_200).to_string(), "2026-12-04T16:20:00Z");
+    }
+
+    #[test]
+    fn parses_rfc3339_with_any_offset() {
+        assert_eq!(parse_rfc3339("2026-12-04T16:20:00Z"), Some(1_796_401_200));
+        assert_eq!(
+            parse_rfc3339("2026-12-04T17:20:00+01:00"),
+            Some(1_796_401_200)
+        );
+        assert_eq!(parse_rfc3339("2026-12-04"), None);
+        assert_eq!(parse_rfc3339("gestern"), None);
     }
 
     #[test]

@@ -7,9 +7,10 @@
 use std::collections::BTreeSet;
 
 use regex::Regex;
-use scraper::{Html, Selector};
+use scraper::Html;
 use url::Url;
 
+use crate::html::selector;
 use crate::site::SiteSettings;
 
 const MAX_TITLE_CHARS: usize = 300;
@@ -205,23 +206,6 @@ fn title(document: &Html) -> Option<String> {
         return None;
     }
     Some(collapsed.chars().take(MAX_TITLE_CHARS).collect())
-}
-
-/// Parses a selector that is a constant of this module.
-fn selector(css: &'static str) -> &'static Selector {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-
-    static CACHE: OnceLock<Mutex<HashMap<&'static str, &'static Selector>>> = OnceLock::new();
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache.entry(css).or_insert_with(|| {
-        Box::leak(Box::new(
-            Selector::parse(css).expect("selector constants are valid"),
-        ))
-    })
 }
 
 #[cfg(test)]

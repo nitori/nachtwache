@@ -1,5 +1,5 @@
 //! Scanning one page: fetch it, decide whether the answer is final or a
-//! temporary fault, and store what was learned.
+//! temporary fault, run the checkers and store what was learned.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -13,14 +13,24 @@ use super::fetch::{FetchError, Fetched, Fetcher};
 use super::links::{self, Target, UrlRules};
 use super::scrap;
 use super::throttle::{self, DEFAULT_RATE_LIMIT_WAIT_S, MAX_RETRY_AFTER_S};
+use crate::checks::source::ScannedTarget;
+use crate::checks::{self, CheckSettings, PageContext};
 use crate::db;
 use crate::db::pages::{PageRow, ScanResult};
 use crate::db::sites::SiteRow;
+use crate::issues::Finding;
+use crate::issues::sync::{self, Carrier};
 use crate::page::SourceKind;
 use crate::time::{self, UnixSeconds};
 
 /// 404/410 scans in a row after which the pages found through a page are scrapped.
 const NOT_FOUND_SCANS_BEFORE_SCRAP: i64 = 2;
+
+/// Seconds until a page is tried again that TYPO3 was just generating.
+const BEING_GENERATED_WAIT_S: i64 = 60;
+
+/// Seconds until a page is tried again that showed WordPress' maintenance notice.
+const MAINTENANCE_WAIT_S: i64 = 300;
 
 /// What scanning needs besides the site and the page.
 #[derive(Debug, Clone)]
@@ -49,21 +59,38 @@ enum Verdict {
     Fault,
     /// 429: the server asks for a pause of this many seconds.
     RateLimited { wait_s: i64 },
+    /// The page is unavailable for a moment by design (being generated,
+    /// maintenance). Worth another try soon, and no sign of trouble.
+    Passing { wait_s: i64 },
 }
 
 fn judge(fetched: &Result<Fetched, FetchError>) -> Verdict {
-    match fetched {
-        Err(_) => Verdict::Fault,
-        Ok(response) => match response.status {
-            429 => Verdict::RateLimited {
-                wait_s: response
-                    .retry_after_s
-                    .unwrap_or(DEFAULT_RATE_LIMIT_WAIT_S)
-                    .min(MAX_RETRY_AFTER_S),
-            },
-            408 | 500..=599 => Verdict::Fault,
-            _ => Verdict::Final,
-        },
+    let response = match fetched {
+        Ok(response) => response,
+        Err(_) => return Verdict::Fault,
+    };
+    let (status, body) = (response.status, response.body.as_deref());
+
+    if status == 429 {
+        Verdict::RateLimited {
+            wait_s: response
+                .retry_after_s
+                .unwrap_or(DEFAULT_RATE_LIMIT_WAIT_S)
+                .min(MAX_RETRY_AFTER_S),
+        }
+    } else if checks::typo3::is_being_generated(status, body) {
+        // TYPO3 sends `Retry-After: 3600` with it; the page is there in seconds.
+        Verdict::Passing {
+            wait_s: BEING_GENERATED_WAIT_S,
+        }
+    } else if checks::wordpress::is_maintenance(status, body) {
+        Verdict::Passing {
+            wait_s: MAINTENANCE_WAIT_S,
+        }
+    } else if matches!(status, 408 | 500..=599) {
+        Verdict::Fault
+    } else {
+        Verdict::Final
     }
 }
 
@@ -76,13 +103,28 @@ enum Children {
     Replace(BTreeSet<String>, SourceKind),
 }
 
+/// Everything a final answer says.
+#[derive(Debug)]
+struct Analysis {
+    /// What is stored about the page.
+    result: ScanResult,
+    children: Children,
+    /// What the checkers found on the page.
+    findings: Vec<Finding>,
+    /// Where the page redirects to, and the canonical it names. Both matter
+    /// to the page that links here.
+    redirect_to: Option<Url>,
+    canonical: Option<Url>,
+}
+
 /// Scans one page of a site and stores the result.
 pub async fn scan_page(
     ctx: &ScanContext,
     site: &SiteRow,
     page: &PageRow,
 ) -> anyhow::Result<ScanOutcome> {
-    let rules = UrlRules::new(&site.origin, &site.settings())
+    let settings = site.settings();
+    let rules = UrlRules::new(&site.origin, &settings)
         .with_context(|| format!("site {} has an invalid origin", site.id))?;
     let url = rules
         .page_url(&page.path)
@@ -100,13 +142,14 @@ pub async fn scan_page(
         Verdict::Final => pace.on_clean(),
         Verdict::Fault => pace.on_fault(),
         Verdict::RateLimited { wait_s } => pace.on_rate_limited(now + wait_s),
+        Verdict::Passing { .. } => {}
     }
 
     // A temporary fault is retried a few times before it counts as the result.
     let retry_at = match verdict {
         Verdict::Final => None,
         Verdict::Fault => throttle::retry_delay_s(page.attempt).map(|delay| now + delay),
-        Verdict::RateLimited { wait_s } => {
+        Verdict::RateLimited { wait_s } | Verdict::Passing { wait_s } => {
             throttle::retry_delay_s(page.attempt).map(|_| now + wait_s)
         }
     };
@@ -127,35 +170,135 @@ pub async fn scan_page(
         return Ok(ScanOutcome::Retry { at });
     }
 
-    let (result, children) = interpret(fetched, page, &url, &rules).await?;
+    let check_settings = CheckSettings::new(site.expect_noindex, &settings);
+    let analysis = {
+        let (page, url, rules, check_settings) = (
+            page.clone(),
+            url.clone(),
+            rules.clone(),
+            check_settings.clone(),
+        );
+        // Parsing is CPU work and the document isn't `Send`: keep it off the async threads.
+        tokio::task::spawn_blocking(move || analyze(&fetched, &page, &url, &rules, &check_settings))
+            .await
+            .context("analyzing the page failed")?
+    };
 
     let mut tx = ctx.db.begin().await?;
     db::sites::save_pace(&mut tx, site.id, &pace, now).await?;
-    db::pages::record_result(&mut tx, page.id, &result, now, now + ctx.rescan_after_s).await?;
-    if let Children::Replace(found, kind) = &children {
+
+    // The page may have been deleted or pinned while its request was in flight.
+    let Some(source) = db::pages::source_of(&mut tx, page.id).await? else {
+        tx.commit().await?;
+        return Ok(ScanOutcome::Finished);
+    };
+
+    db::pages::record_result(
+        &mut tx,
+        page.id,
+        &analysis.result,
+        now,
+        now + ctx.rescan_after_s,
+    )
+    .await?;
+    if let Children::Replace(found, kind) = &analysis.children {
         scrap::sync_children(&mut tx, site.id, site.max_pages, page.id, found, *kind, now).await?;
     }
-    tx.commit().await?;
 
+    // Issues about the page itself.
+    let ignore_rules = sync::load_rules(&mut tx, site.id).await?;
+    let carrier = Carrier {
+        page_id: page.id,
+        path: &page.path,
+    };
+    sync::page_findings(
+        &mut tx,
+        &ignore_rules,
+        site.id,
+        carrier,
+        &analysis.findings,
+        now,
+    )
+    .await?;
+
+    // Issues about the link that leads here; they belong to the page with that link.
+    let mut link_findings = checks::source::findings(
+        source.kind,
+        &ScannedTarget {
+            page_id: page.id,
+            path: &page.path,
+            status: analysis
+                .result
+                .status
+                .and_then(|status| u16::try_from(status).ok()),
+            redirect_to: analysis.redirect_to.as_ref(),
+            canonical: analysis.canonical.as_ref(),
+        },
+        &rules,
+    );
+    link_findings.retain(|finding| check_settings.enabled(finding.kind));
+    let source_page = match (source.page_id, source.path.as_deref()) {
+        (Some(page_id), Some(path)) => Some(Carrier { page_id, path }),
+        _ => None,
+    };
+    let mut touched = sync::link_findings(
+        &mut tx,
+        &ignore_rules,
+        site.id,
+        page.id,
+        source_page,
+        &link_findings,
+        now,
+    )
+    .await?;
+
+    touched.push(page.id);
+    db::issues::refresh_page_counters(&mut tx, site.id, Some(&touched)).await?;
+
+    tx.commit().await?;
     Ok(ScanOutcome::Finished)
 }
 
-/// Turns a final answer into what is stored about the page and what it means
-/// for the pages found through it.
-async fn interpret(
-    fetched: Result<Fetched, FetchError>,
+/// Works out what a final answer means: what is stored about the page, which
+/// pages it leads to and what the checkers find. Pure; parses the body once.
+fn analyze(
+    fetched: &Result<Fetched, FetchError>,
     page: &PageRow,
     url: &Url,
     rules: &UrlRules,
-) -> anyhow::Result<(ScanResult, Children)> {
+    settings: &CheckSettings,
+) -> Analysis {
+    let document = fetched
+        .as_ref()
+        .ok()
+        .and_then(|response| response.body.as_deref())
+        .map(Html::parse_document);
+    let context = PageContext {
+        url,
+        rules,
+        settings,
+        fetched,
+        attempts: page.attempt + 1,
+        document: document.as_ref(),
+    };
+
+    let findings = checks::run(&context);
+    let redirect_to = context.redirect_target();
+    let canonical = checks::indexing::canonical(&context);
+
     let response = match fetched {
         Ok(response) => response,
         Err(err) => {
-            let result = ScanResult {
-                fetch_error: Some(err.as_str().to_owned()),
-                ..ScanResult::default()
+            return Analysis {
+                result: ScanResult {
+                    fetch_error: Some(err.as_str().to_owned()),
+                    ..ScanResult::default()
+                },
+                children: Children::Keep,
+                findings,
+                redirect_to: None,
+                canonical: None,
             };
-            return Ok((result, Children::Keep));
         }
     };
 
@@ -163,30 +306,25 @@ async fn interpret(
         status: Some(i64::from(response.status)),
         content_type: response.content_type.clone(),
         response_ms: Some(response.response_ms),
+        redirect_to: redirect_to.as_ref().map(Url::to_string),
+        indexable: checks::indexing::indexable(&context),
         ..ScanResult::default()
     };
 
     let children = match response.status {
-        200..=299 => match response.body {
-            Some(body) => {
-                let (url, rules) = (url.clone(), rules.clone());
-                // Parsing is CPU work and the document isn't `Send`: keep it off the async threads.
-                let page_links = tokio::task::spawn_blocking(move || {
-                    links::extract(&Html::parse_document(&body), &url, &rules)
-                })
-                .await
-                .context("parsing the page failed")?;
+        200..=299 => match &document {
+            Some(document) => {
+                let page_links = links::extract(document, url, rules);
                 result.title = page_links.title;
                 Children::Replace(page_links.internal, SourceKind::Link)
             }
             // Not HTML: it links to nothing.
             None => Children::Replace(BTreeSet::new(), SourceKind::Link),
         },
-        300..=399 => match response.location.as_deref().and_then(|l| url.join(l).ok()) {
+        300..=399 => match &redirect_to {
             Some(target) => {
-                result.redirect_to = Some(target.to_string());
                 let mut found = BTreeSet::new();
-                if let Target::Internal(path) = rules.classify(target)
+                if let Target::Internal(path) = rules.classify(target.clone())
                     && path != page.path
                 {
                     found.insert(path);
@@ -207,7 +345,13 @@ async fn interpret(
         _ => Children::Keep,
     };
 
-    Ok((result, children))
+    Analysis {
+        result,
+        children,
+        findings,
+        redirect_to,
+        canonical,
+    }
 }
 
 #[cfg(test)]
@@ -227,6 +371,14 @@ mod tests {
         })
     }
 
+    fn html(status: u16, body: &str) -> Result<Fetched, FetchError> {
+        response(status, Some(3600)).map(|response| Fetched {
+            content_type: Some("text/html".to_owned()),
+            body: Some(body.to_owned()),
+            ..response
+        })
+    }
+
     #[test]
     fn definite_answers_are_final() {
         for status in [200, 204, 301, 302, 401, 403, 404, 410, 418] {
@@ -241,6 +393,10 @@ mod tests {
         }
         assert_eq!(judge(&Err(FetchError::Timeout)), Verdict::Fault);
         assert_eq!(judge(&Err(FetchError::Dns)), Verdict::Fault);
+        assert_eq!(
+            judge(&html(503, "<h1>Service Unavailable</h1>")),
+            Verdict::Fault
+        );
     }
 
     #[test]
@@ -259,6 +415,29 @@ mod tests {
             judge(&response(429, Some(86_400))),
             Verdict::RateLimited {
                 wait_s: MAX_RETRY_AFTER_S
+            }
+        );
+    }
+
+    #[test]
+    fn pages_that_are_away_for_a_moment_are_tried_again_soon() {
+        // TYPO3's `Retry-After` of an hour is not taken at its word.
+        assert_eq!(
+            judge(&html(
+                503,
+                "<meta http-equiv=\"refresh\" content=\"10\"><strong>Page is being generated.</strong>"
+            )),
+            Verdict::Passing {
+                wait_s: BEING_GENERATED_WAIT_S
+            }
+        );
+        assert_eq!(
+            judge(&html(
+                503,
+                "Briefly unavailable for scheduled maintenance. Check back in a minute."
+            )),
+            Verdict::Passing {
+                wait_s: MAINTENANCE_WAIT_S
             }
         );
     }

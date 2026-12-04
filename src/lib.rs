@@ -3,9 +3,12 @@
 
 pub mod api;
 pub mod app;
+pub mod checks;
 pub mod config;
 pub mod crawl;
 pub mod db;
+pub mod html;
+pub mod issues;
 pub mod origin;
 pub mod page;
 pub mod site;

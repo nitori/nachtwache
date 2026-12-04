@@ -8,11 +8,12 @@ one request per site every 30–60 s, and runs each response through a set of
 checkers: HTTP errors, `noindex`, TYPO3 "Oops, an error occurred!", `t3://`
 links, PHP and WordPress error output, broken links, and more.
 
-**Status:** milestones 1 and 2 of 6 are implemented (`docs/plan.md` §8):
+**Status:** milestones 1 to 3 of 6 are implemented (`docs/plan.md` §8):
 config, database schema, API foundation (auth, errors, pagination), site
-endpoints, and the crawl loop (fetching, link discovery, sources and scrapping,
-scheduling, retries and throttling) with the page endpoints. Not yet: checkers
-and issues (so every page is tagged `ok`), sitemaps, the admin frontend, email.
+endpoints, the crawl loop (fetching, link discovery, sources and scrapping,
+scheduling, retries and throttling) with the page endpoints, and the checkers
+with issues, tags and ignore rules. Not yet: sitemaps and site-level issues,
+the admin frontend, email.
 The design lives in `docs/` and should be read before writing code.
 
 ## Docs
@@ -71,8 +72,14 @@ Rust (edition 2024), `tokio`, `axum`, `reqwest` (rustls), `sqlx` with SQLite,
 - `db/` returns row structs (`#[derive(sqlx::FromRow)]`, queried with
   `query_as`) and knows nothing about HTTP. Queries are runtime-checked, so no
   database is needed at build time.
-- Domain logic that is neither (origin, site settings, later crawler and
-  checkers) lives in its own top-level modules with unit tests next to it.
+- Domain logic that is neither (origin, site settings, crawler, checkers,
+  issues) lives in its own top-level modules with unit tests next to it.
+- A checker is a pure function in `checks/` over the `PageContext`, listed in
+  `checks::CHECKERS`. A new kind of issue also goes into `issues::kind`, the
+  table in `docs/plan.md` §4 and, if its details matter, `docs/api.md`.
+- `issues::sync` is the only place that opens and resolves issues. Whoever
+  changes issues refreshes the counters on the pages they touched
+  (`db::issues::refresh_page_counters`).
 - Every list endpoint takes the `ListQuery` extractor and returns
   `query.envelope(items, total)`.
 - API tests go through the router in `tests/`, one file per API area, using

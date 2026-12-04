@@ -282,6 +282,10 @@ The groups for the dashboard's filter bar.
   "links": { "self": "/api/v1/sites/4/tags?limit=50&offset=0", "prev": null, "next": null }
 }
 ```
+`ok` comes first, then the tags by severity and name. A tag's `severity` is the
+most serious one among its open issues (`http_4xx` is a warning for 401/403 and
+an error otherwise).
+
 A page with several tags is counted in each of them. The list is short (at most
 one entry per issue kind) but uses the common envelope like every other list.
 Query: `limit`, `offset`.
@@ -384,6 +388,9 @@ Body (optional):
 - `scope: "issue"`: only this occurrence (the rule gets the issue's fingerprint).
 
 `409` for site-level issues, which have no page. Use `disabled_checks` for those.
+
+`settings.disabled_checks` and the `kind` of a rule must be kinds of page
+issues from the list in [plan.md](plan.md#first-set); anything else is a `422`.
 
 ### `GET /sites/{site_id}/ignore-rules`
 Query: `kind`, `limit`, `offset`.

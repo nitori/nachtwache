@@ -9,17 +9,20 @@ use serde::Serialize;
 use super::error::{ApiError, ApiResult};
 use super::extract::ApiPath;
 use super::pagination::{ListQuery, Paginated};
-use super::sites::site_not_found;
+use super::sites::require_site;
 use crate::app::AppState;
 use crate::db;
 use crate::db::pages::{PageFilter, PageOverviewRow, PageSort, StatusFilter};
+use crate::issues::Severity;
 use crate::page::{PageState, SourceKind};
 use crate::time::ApiTime;
 
-const SEVERITIES: [&str; 3] = ["error", "warning", "info"];
+/// The tag of a page without an open error or warning.
+const TAG_OK: &str = "ok";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/sites/{site_id}/tags", get(tags))
         .route("/sites/{site_id}/pages", get(list))
         .route("/sites/{site_id}/pages/{page_id}", get(show))
         .route("/sites/{site_id}/pages/{page_id}/rescan", post(rescan))
@@ -85,7 +88,7 @@ impl PageResponse {
         // A page without an open error or warning is `ok`; info tags stay next to it.
         let mut tags = row.tags.0.clone();
         if page.open_errors == 0 && page.open_warnings == 0 {
-            tags.insert(0, "ok".to_owned());
+            tags.insert(0, TAG_OK.to_owned());
         }
 
         Self {
@@ -122,6 +125,15 @@ impl PageResponse {
             next_scan_at: page.next_scan_at.max(page.discovered_at).into(),
         }
     }
+}
+
+/// A tag with the number of pages that carry it.
+#[derive(Debug, Serialize)]
+struct TagResponse {
+    tag: String,
+    /// `null` for `ok`.
+    severity: Option<Severity>,
+    pages: i64,
 }
 
 // --- query parsing --------------------------------------------------------
@@ -161,23 +173,7 @@ fn parse_status(value: Option<&str>) -> ApiResult<Option<StatusFilter>> {
     }
 }
 
-fn parse_severities(values: Vec<&str>) -> ApiResult<Vec<String>> {
-    values
-        .into_iter()
-        .map(|value| {
-            if SEVERITIES.contains(&value) {
-                Ok(value.to_owned())
-            } else {
-                Err(ApiError::field(
-                    "severity",
-                    "must be one of `error`, `warning`, `info`",
-                ))
-            }
-        })
-        .collect()
-}
-
-fn parse_id(name: &str, value: Option<&str>) -> ApiResult<Option<i64>> {
+pub(super) fn parse_id(name: &str, value: Option<&str>) -> ApiResult<Option<i64>> {
     value
         .map(|v| {
             v.parse()
@@ -187,13 +183,6 @@ fn parse_id(name: &str, value: Option<&str>) -> ApiResult<Option<i64>> {
 }
 
 // --- helpers --------------------------------------------------------------
-
-async fn require_site(state: &AppState, site_id: i64) -> ApiResult<()> {
-    match db::sites::get(&state.db, site_id).await? {
-        Some(_) => Ok(()),
-        None => Err(site_not_found(site_id)),
-    }
-}
 
 fn page_not_found(site_id: i64, page_id: i64) -> ApiError {
     ApiError::not_found(format_args!("page {page_id} of site {site_id}"))
@@ -217,6 +206,41 @@ async fn load_page(state: &AppState, site_id: i64, page_id: i64) -> ApiResult<Pa
 
 // --- handlers -------------------------------------------------------------
 
+/// `GET /sites/{site_id}/tags`: the tags of the site's pages, `ok` first,
+/// then the most serious.
+async fn tags(
+    State(state): State<AppState>,
+    ApiPath(site_id): ApiPath<i64>,
+    query: ListQuery,
+) -> ApiResult<Json<Paginated<TagResponse>>> {
+    require_site(&state, site_id).await?;
+
+    let mut tags = vec![TagResponse {
+        tag: TAG_OK.to_owned(),
+        severity: None,
+        pages: db::issues::ok_page_count(&state.db, site_id).await?,
+    }];
+    tags.extend(
+        db::issues::tag_counts(&state.db, site_id)
+            .await?
+            .into_iter()
+            .map(|count| TagResponse {
+                tag: count.tag,
+                severity: Some(count.severity),
+                pages: count.pages,
+            }),
+    );
+
+    // At most one entry per kind of issue: short enough to page in memory.
+    let total = tags.len() as i64;
+    let items = tags
+        .into_iter()
+        .skip(usize::try_from(query.offset).unwrap_or(usize::MAX))
+        .take(usize::try_from(query.limit).unwrap_or(0))
+        .collect();
+    Ok(Json(query.envelope(items, total)))
+}
+
 /// `GET /sites/{site_id}/pages`
 async fn list(
     State(state): State<AppState>,
@@ -229,7 +253,7 @@ async fn list(
     let filter = PageFilter {
         has_issues: query.bool("has_issues")?,
         tags: query.all("tag").into_iter().map(str::to_owned).collect(),
-        severities: parse_severities(query.all("severity"))?,
+        severities: query.parsed_all("severity")?,
         states: query.parsed_all("state")?,
         fetching: fetching.clone(),
         status: parse_status(query.one("status"))?,

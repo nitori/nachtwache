@@ -6,6 +6,8 @@
 mod auth;
 pub mod error;
 mod extract;
+mod ignore_rules;
+mod issues;
 mod pages;
 pub mod pagination;
 mod sites;
@@ -24,6 +26,8 @@ pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .merge(sites::routes())
         .merge(pages::routes())
+        .merge(issues::routes())
+        .merge(ignore_rules::routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_token,

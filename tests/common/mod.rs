@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod crawl;
 pub mod fixture_site;
 
 use axum::Router;

@@ -6,6 +6,7 @@ use sqlx::types::Json;
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
 use super::escape_like;
+use crate::issues::Severity;
 use crate::page::{PageState, SourceKind};
 use crate::time::UnixSeconds;
 
@@ -66,6 +67,16 @@ struct SitePath {
     path: String,
 }
 
+/// Where a page was found.
+#[derive(Debug, Clone, FromRow)]
+pub struct PageSource {
+    #[sqlx(try_from = "String")]
+    pub kind: SourceKind,
+    /// The page it was found on, with its path (`link`, `redirect`).
+    pub page_id: Option<i64>,
+    pub path: Option<String>,
+}
+
 /// A page found through another page.
 #[derive(Debug, Clone, FromRow)]
 pub struct ChildPage {
@@ -82,6 +93,8 @@ pub struct ScanResult {
     pub redirect_to: Option<String>,
     pub response_ms: Option<i64>,
     pub title: Option<String>,
+    /// Whether search engines may index it; `None` if it is not an HTML page.
+    pub indexable: Option<bool>,
     /// 404/410 scans in a row, including this one.
     pub not_found_streak: i64,
 }
@@ -112,7 +125,7 @@ pub struct PageFilter {
     /// Pages carrying any of these tags; `ok` means no open error or warning.
     pub tags: Vec<String>,
     /// Pages with an open issue of any of these severities.
-    pub severities: Vec<String>,
+    pub severities: Vec<Severity>,
     pub states: Vec<PageState>,
     /// Ids of the pages being fetched right now, to tell `fetching` apart.
     pub fetching: Vec<i64>,
@@ -314,7 +327,7 @@ pub async fn record_result(
     sqlx::query(
         "UPDATE pages SET
              status = ?, fetch_error = ?, content_type = ?, redirect_to = ?,
-             response_ms = ?, title = ?, not_found_streak = ?,
+             response_ms = ?, title = ?, indexable = ?, not_found_streak = ?,
              attempt = 0, last_scanned_at = ?, next_scan_at = ?,
              scan_count = scan_count + 1
          WHERE id = ?",
@@ -325,6 +338,7 @@ pub async fn record_result(
     .bind(result.redirect_to.as_deref())
     .bind(result.response_ms)
     .bind(result.title.as_deref())
+    .bind(result.indexable)
     .bind(result.not_found_streak)
     .bind(now)
     .bind(next_scan_at)
@@ -335,6 +349,22 @@ pub async fn record_result(
 }
 
 // --- sources ----------------------------------------------------------------
+
+/// Where a page was found, as it is stored right now. `None` if the page no
+/// longer exists.
+pub async fn source_of(
+    conn: &mut SqliteConnection,
+    page_id: i64,
+) -> sqlx::Result<Option<PageSource>> {
+    sqlx::query_as(
+        "SELECT p.source_kind AS kind, p.source_page_id AS page_id, sp.path AS path
+           FROM pages p LEFT JOIN pages sp ON sp.id = p.source_page_id
+          WHERE p.id = ?",
+    )
+    .bind(page_id)
+    .fetch_optional(conn)
+    .await
+}
 
 /// The pages that were found through the given page.
 pub async fn children(conn: &mut SqliteConnection, page_id: i64) -> sqlx::Result<Vec<ChildPage>> {
@@ -484,7 +514,7 @@ fn push_filter(query: &mut QueryBuilder<Sqlite>, site_id: i64, filter: &PageFilt
             .push(" AND i.severity IN (");
         let mut list = query.separated(", ");
         for severity in &filter.severities {
-            list.push_bind(severity.clone());
+            list.push_bind(severity.as_str());
         }
         query.push("))");
     }

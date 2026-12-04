@@ -83,8 +83,14 @@ impl FixtureSite {
             .iter()
             .map(|href| format!(r#"<a href="{href}">{href}</a> "#))
             .collect();
+        self.html(path, title, "", &anchors);
+    }
+
+    /// An HTML page with a title, extra tags in its head and the given body content.
+    pub fn html(&self, path: &str, title: &str, head: &str, content: &str) {
         let body = format!(
-            "<!doctype html><html><head><title>{title}</title></head><body>{anchors}</body></html>"
+            "<!doctype html><html><head><title>{title}</title>{head}</head>\
+             <body><h1>{title}</h1>{content}</body></html>"
         );
         self.set(path, Reply::file("text/html; charset=utf-8", &body));
     }

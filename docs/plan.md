@@ -181,24 +181,32 @@ fetch ──▶ PageContext ──▶ parse HTML once ──▶ checkers (in ord
                                          └──▶ link extraction ──▶ new pages / scrapping
 ```
 
-`PageContext` holds the URL, status, headers, body, timing, the parsed document
-(if HTML) and the site settings. Every checker gets a reference to it and adds
-zero or more findings:
+`PageContext` holds the URL, the response (or why there was none), the parsed
+document (if HTML) and the site settings. A checker is a plain function that
+gets a reference to it and adds zero or more findings; `checks::run` calls them
+in order:
 
 ```rust
-trait Checker: Send + Sync {
-    fn id(&self) -> &'static str;
-    fn check(&self, page: &PageContext, out: &mut Vec<Finding>);
-}
+type Checker = fn(&PageContext<'_>, &mut Vec<Finding>);
 ```
+
+A finding has a kind, a severity, a message, kind-specific details and a
+fingerprint that tells apart several findings of one kind on one page. The
+site's `disabled_checks` lists kinds; findings of those kinds are dropped.
 
 Parsing and all checkers run together in one `spawn_blocking` call. Running
 checkers in parallel isn't worth it: each takes microseconds on a parsed page,
 and the crawl does one page per site every 30 s.
 
+Checkers only run on a final answer. While a page is being retried, its issues
+stay as they are.
+
 After the checkers have run, the findings are compared with the page's open
 issues: new ones are opened, known ones get a fresh `last_seen_at`, and open
-issues that weren't found again are resolved.
+issues that weren't found again are resolved. A problem that comes back later
+opens a new issue. The same happens, separately, for the findings about the
+link that leads to the page; those issues sit on the source page and point to
+the scanned page (`related_page_id`).
 
 ### First set
 
@@ -208,7 +216,7 @@ issues that weren't found again are resolved.
 | `http_4xx`           | error    | other 4xx (401/403 as warning)                                          |
 | `http_5xx`           | error    | 5xx that survived the retries                                           |
 | `fetch_failed`       | error    | DNS, connection, TLS or timeout failure that survived the retries       |
-| `broken_link`        | error    | set on the **source page** of a `not_found`/`http_4xx`/`http_5xx` page, naming the target |
+| `broken_link`        | error    | set on the **source page** of a page that returns 4xx or 5xx (not 401/403), naming the target |
 | `link_to_redirect`   | warning  | set on the **source page** when the URL it links to redirects (e.g. a link without the trailing slash), naming the link and the target |
 | `link_not_canonical` | warning  | set on the **source page** when the URL it links to has a same-origin canonical that differs from the link, naming both |
 | `redirect`           | info     | page redirects (target in the details)                                  |
@@ -220,11 +228,17 @@ issues that weren't found again are resolved.
 | `typo3_t3_link`      | error    | `href`/`src` starting with `t3://` (link output without RTE processing) |
 | `typo3_exception`    | error    | TYPO3 debug exception page ("Uncaught TYPO3 Exception")                 |
 | `php_error`          | error    | PHP error output: `<b>Fatal error</b>:`, `<b>Warning</b>:`, `<b>Notice</b>:`, `<b>Deprecated</b>:`, `Parse error`, Xdebug tables |
-| `wp_critical_error`  | error    | "There has been a critical error on this website."                      |
-| `wp_db_error`        | error    | "Error establishing a database connection", "WordPress database error"  |
-| `custom_pattern`     | error    | a match of the site's `error_patterns`                                  |
-| `empty_page`         | warning  | 200 with an empty or nearly empty body                                  |
+| `wp_critical_error`  | error    | "There has been a critical error on this website." (and the German text) |
+| `wp_db_error`        | error    | "Error establishing a database connection", "WordPress database error" (and the German texts) |
+| `custom_pattern`     | error    | a match of the site's `error_patterns` (one issue per pattern)          |
+| `empty_page`         | warning  | 2xx HTML page whose body has no text and no media (images, iframes, form controls, …) |
 | `not_html`           | info     | non-HTML target                                                         |
+
+The text checks (`typo3_*`, `php_error`, `wp_*`, `custom_pattern`) look at every
+HTML answer, whatever its status, so a 500 page that shows an "Oops" carries
+both `http_5xx` and `typo3_oops`. `noindex`, `indexable`, `canonical_external`
+and `empty_page` only judge 2xx answers. `indexable` is only reported for HTML
+pages, so that a staging site doesn't get one issue per PDF.
 
 Notes on the two link checks:
 - Like `broken_link`, they are found when the *target* is scanned and are set
@@ -234,6 +248,11 @@ Notes on the two link checks:
   parameter is not a difference. A trailing slash is.
 - If the source is a sitemap, the issue is site-level ("sitemap lists a
   redirecting / non-canonical URL"). `seed` pages have no source and get neither.
+- If the source *redirects* to the page instead of linking to it, only
+  `broken_link` applies ("Redirects to …, which returns 404"). A chain of
+  redirects is visible on the redirecting pages themselves.
+- The fingerprint of these issues is the target's path, so one of several
+  broken links on a page can be ignored on its own.
 - A canonical to another origin is `canonical_external` only, not both.
 - Several pages sharing one canonical is **not** checked.
 - `link_not_canonical` can be legitimate: in a shop, every category link to an
@@ -250,7 +269,9 @@ for:
 - all pages matching a path pattern (regex), e.g. `^/kategorie/`,
 - optionally narrowed to one fingerprint (for link issues: one link target).
 
-To switch a kind off for the whole site, use `disabled_checks`.
+To switch a kind off for the whole site, use `disabled_checks`, which lists
+kinds. A kind that is switched off is not recorded at all; its open issues
+resolve as the pages are scanned again.
 
 Ignored issues are still recorded, with `ignored` set. They don't count as
 errors or warnings, don't appear as tags, aren't in the default lists and
@@ -384,6 +405,7 @@ CREATE TABLE issues (
     last_seen_at    INTEGER NOT NULL,
     resolved_at     INTEGER,                        -- NULL = open
     ignored         INTEGER NOT NULL DEFAULT 0,     -- matched by an ignore rule
+    ignore_rule_id  INTEGER REFERENCES ignore_rules(id) ON DELETE SET NULL, -- which one
     notified_at     INTEGER
 );
 
@@ -510,7 +532,8 @@ nachtwache/
 │   │   ├── system.rs           # health
 │   │   ├── sites.rs            # CRUD, start / rescan / stop
 │   │   ├── pages.rs            # page list, page detail, tags
-│   │   └── issues.rs
+│   │   ├── issues.rs           # issue lists, per site and across sites
+│   │   └── ignore_rules.rs     # ignore rules, "ignore this issue"
 │   │
 │   ├── crawl/
 │   │   ├── mod.rs              # Crawler: one worker per site, reacts to create/delete/start/stop;
@@ -525,29 +548,37 @@ nachtwache/
 │   │   └── robots.rs           # Sitemap: lines, Disallow: /
 │   │
 │   ├── checks/
-│   │   ├── mod.rs              # PageContext, Finding, Checker trait, registry
-│   │   ├── http_status.rs
-│   │   ├── redirect.rs
+│   │   ├── mod.rs              # PageContext, CheckSettings, the list of checkers, run()
+│   │   ├── http.rs             # error statuses, failed requests, redirects, non-HTML
 │   │   ├── indexing.rs         # noindex / indexable / canonical
 │   │   ├── typo3.rs            # oops, t3://, exception page, "being generated"
-│   │   ├── wordpress.rs
+│   │   ├── wordpress.rs        # critical error, database error, maintenance page
 │   │   ├── php.rs
-│   │   └── content.rs          # empty page, custom patterns
+│   │   ├── content.rs          # empty page, custom patterns
+│   │   └── source.rs           # what a scanned page says about the page linking to it
 │   │
-│   ├── issues.rs               # findings → open / touch / resolve, issues on source pages, ignore rules
+│   ├── issues/
+│   │   ├── mod.rs              # Severity, the kinds, Finding
+│   │   ├── sync.rs             # findings → open / refresh / resolve, on the page and its source
+│   │   └── ignore.rs           # ignore rules: matching and validation
+│   ├── html.rs                 # cached selectors, text excerpts
 │   ├── notify.rs               # daily digest via lettre
 │   └── db/
 │       ├── mod.rs              # pool, WAL, migrations
 │       ├── sites.rs
 │       ├── pages.rs
-│       └── issues.rs
+│       ├── issues.rs           # issues, tag counts, the issue counters on pages
+│       └── ignore_rules.rs
 └── tests/
-    ├── common/                 # the app on a temporary database, driven through its router
+    ├── common/                 # the app on a temporary database, driven through its router;
+    │                           # a local test website and a crawl setup on top of both
     ├── api_sites.rs            # one file per API area
     ├── api_pagination.rs
-    ├── fixtures/               # sample HTML: TYPO3 oops, PHP errors, WP errors, …
-    └── crawl.rs                # crawl a local test server end to end
+    ├── crawl.rs                # crawl the local test website end to end
+    └── issues.rs               # issues, tags and ignore rules end to end
 ```
+
+Each checker is tested next to its code with small pieces of HTML.
 
 Dependencies: `tokio`, `axum`, `tower-http`, `reqwest` (rustls), `sqlx`
 (sqlite), `scraper`, `quick-xml`, `flate2`, `url`, `regex`, `serde`,

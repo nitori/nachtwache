@@ -6,6 +6,8 @@ use std::str::FromStr;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::issues::kind;
+
 /// What a site is currently doing. Derived from stored columns, never stored
 /// itself (see the `site_overview` view).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +70,7 @@ pub struct SiteSettings {
     pub ignore_query_params: Vec<String>,
     /// Extra regexes whose match in a page is reported as an error.
     pub error_patterns: Vec<String>,
-    /// Checker ids that are switched off for this site.
+    /// Kinds of page issues that are not reported for this site.
     pub disabled_checks: Vec<String>,
     /// Additional recipients of the digest for this site.
     pub notify_emails: Vec<String>,
@@ -113,6 +115,16 @@ impl SiteSettings {
         }
         check_regexes("settings.exclude_patterns", &self.exclude_patterns, errors);
         check_regexes("settings.error_patterns", &self.error_patterns, errors);
+        if let Some(unknown) = self
+            .disabled_checks
+            .iter()
+            .find(|check| kind::page_kind(check).is_none())
+        {
+            errors.insert(
+                "settings.disabled_checks".into(),
+                format!("`{unknown}` is not a kind of page issue"),
+            );
+        }
         if let Some(bad) = self.notify_emails.iter().find(|e| !looks_like_email(e)) {
             errors.insert(
                 "settings.notify_emails".into(),
