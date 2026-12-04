@@ -8,8 +8,10 @@ one request per site every 30–60 s, and runs each response through a set of
 checkers: HTTP errors, `noindex`, TYPO3 "Oops, an error occurred!", `t3://`
 links, PHP and WordPress error output, broken links, and more.
 
-**Status:** planning. `src/main.rs` is still the `cargo new` stub. The design
-lives in `docs/` and should be read before writing code.
+**Status:** milestone 1 of 6 is implemented (`docs/plan.md` §8): config,
+database schema, API foundation (auth, errors, pagination) and the site
+endpoints including start / stop / rescan. There is no crawler yet, so nothing
+is fetched. The design lives in `docs/` and should be read before writing code.
 
 ## Docs
 
@@ -52,3 +54,24 @@ Rust (edition 2024), `tokio`, `axum`, `reqwest` (rustls), `sqlx` with SQLite,
 
 - Commit directly on `master`. No feature branches.
 - `var/` holds runtime data and is ignored by git.
+- The checkout is shared between Windows (RustRover) and WSL. When running
+  cargo from WSL, set `CARGO_TARGET_DIR` to a directory outside the repo
+  (e.g. `~/.cache/nachtwache-target`) so Linux artifacts don't mix into the
+  Windows `target/`.
+- Checks before a change is done: `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, `cargo test`.
+
+## Code layout rules
+
+- `src/lib.rs` holds the modules; `src/main.rs` only wires them up.
+- `api/` handlers contain no SQL. They validate input, call `db/` functions and
+  map rows to their own response types.
+- `db/` returns row structs (`#[derive(sqlx::FromRow)]`, queried with
+  `query_as`) and knows nothing about HTTP. Queries are runtime-checked, so no
+  database is needed at build time.
+- Domain logic that is neither (origin, site settings, later crawler and
+  checkers) lives in its own top-level modules with unit tests next to it.
+- Every list endpoint takes the `ListQuery` extractor and returns
+  `query.envelope(items, total)`.
+- API tests go through the router in `tests/`, one file per API area, using
+  `tests/common`.

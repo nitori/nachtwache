@@ -1,0 +1,304 @@
+//! Queries on `sites` and the `site_overview` view.
+
+use sqlx::types::Json;
+use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
+
+use crate::site::{SiteSettings, SiteState};
+use crate::time::UnixSeconds;
+
+/// A row of `sites`.
+#[derive(Debug, Clone, FromRow)]
+pub struct SiteRow {
+    pub id: i64,
+    pub origin: String,
+    pub name: String,
+    pub expect_noindex: bool,
+    pub stopped: bool,
+
+    pub interval_min_s: i64,
+    pub interval_max_s: i64,
+    pub max_pages: i64,
+    pub exclude_patterns: Json<Vec<String>>,
+    pub ignore_query_params: Json<Vec<String>>,
+    pub error_patterns: Json<Vec<String>>,
+    pub disabled_checks: Json<Vec<String>>,
+    pub notify_emails: Json<Vec<String>>,
+
+    pub throttle_factor: i64,
+    pub backoff_until: Option<UnixSeconds>,
+    pub fault_streak: i64,
+    pub clean_streak: i64,
+    pub last_request_at: Option<UnixSeconds>,
+    pub sitemap_checked_at: Option<UnixSeconds>,
+
+    pub created_at: UnixSeconds,
+    pub updated_at: UnixSeconds,
+}
+
+impl SiteRow {
+    /// The user-changeable settings of the site.
+    pub fn settings(&self) -> SiteSettings {
+        SiteSettings {
+            interval_min_s: self.interval_min_s,
+            interval_max_s: self.interval_max_s,
+            max_pages: self.max_pages,
+            exclude_patterns: self.exclude_patterns.0.clone(),
+            ignore_query_params: self.ignore_query_params.0.clone(),
+            error_patterns: self.error_patterns.0.clone(),
+            disabled_checks: self.disabled_checks.0.clone(),
+            notify_emails: self.notify_emails.0.clone(),
+        }
+    }
+}
+
+/// A row of `site_overview`: the site with its derived state and counters.
+#[derive(Debug, Clone, FromRow)]
+pub struct SiteOverviewRow {
+    #[sqlx(flatten)]
+    pub site: SiteRow,
+    #[sqlx(try_from = "String")]
+    pub state: SiteState,
+    pub pages_total: i64,
+    pub pages_due: i64,
+    pub pages_queued: i64,
+    pub pages_retrying: i64,
+    pub last_scan_at: Option<UnixSeconds>,
+    pub next_due_at: Option<UnixSeconds>,
+    pub open_errors: i64,
+    pub open_warnings: i64,
+    pub pages_with_issues: i64,
+}
+
+/// The values a caller chooses for a site, on creation and on update.
+#[derive(Debug, Clone)]
+pub struct SiteValues<'a> {
+    pub name: &'a str,
+    pub expect_noindex: bool,
+    pub settings: &'a SiteSettings,
+}
+
+/// Sort orders of the site list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SiteSort {
+    #[default]
+    Name,
+    ErrorsDesc,
+    LastScanDesc,
+}
+
+/// Filters of the site list. Empty filters match everything.
+#[derive(Debug, Clone, Default)]
+pub struct SiteFilter {
+    pub states: Vec<SiteState>,
+    pub has_issues: Option<bool>,
+    /// Substring of the name or origin.
+    pub search: Option<String>,
+    pub sort: SiteSort,
+}
+
+/// Inserts a site and returns its id. Fails with a unique violation if the
+/// origin exists (see [`super::is_unique_violation`]).
+pub async fn insert(
+    conn: &mut SqliteConnection,
+    origin: &str,
+    values: &SiteValues<'_>,
+    now: UnixSeconds,
+) -> sqlx::Result<i64> {
+    let s = values.settings;
+    let result = sqlx::query(
+        "INSERT INTO sites (
+             origin, name, expect_noindex,
+             interval_min_s, interval_max_s, max_pages,
+             exclude_patterns, ignore_query_params, error_patterns,
+             disabled_checks, notify_emails,
+             created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(origin)
+    .bind(values.name)
+    .bind(values.expect_noindex)
+    .bind(s.interval_min_s)
+    .bind(s.interval_max_s)
+    .bind(s.max_pages)
+    .bind(Json(&s.exclude_patterns))
+    .bind(Json(&s.ignore_query_params))
+    .bind(Json(&s.error_patterns))
+    .bind(Json(&s.disabled_checks))
+    .bind(Json(&s.notify_emails))
+    .bind(now)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(result.last_insert_rowid())
+}
+
+/// Writes the user-changeable values of a site. Returns whether the site exists.
+pub async fn update(
+    conn: &mut SqliteConnection,
+    id: i64,
+    values: &SiteValues<'_>,
+    now: UnixSeconds,
+) -> sqlx::Result<bool> {
+    let s = values.settings;
+    let result = sqlx::query(
+        "UPDATE sites SET
+             name = ?, expect_noindex = ?,
+             interval_min_s = ?, interval_max_s = ?, max_pages = ?,
+             exclude_patterns = ?, ignore_query_params = ?, error_patterns = ?,
+             disabled_checks = ?, notify_emails = ?,
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(values.name)
+    .bind(values.expect_noindex)
+    .bind(s.interval_min_s)
+    .bind(s.interval_max_s)
+    .bind(s.max_pages)
+    .bind(Json(&s.exclude_patterns))
+    .bind(Json(&s.ignore_query_params))
+    .bind(Json(&s.error_patterns))
+    .bind(Json(&s.disabled_checks))
+    .bind(Json(&s.notify_emails))
+    .bind(now)
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Deletes a site with all its pages, issues and ignore rules. Returns whether it existed.
+pub async fn delete(pool: &SqlitePool, id: i64) -> sqlx::Result<bool> {
+    let result = sqlx::query("DELETE FROM sites WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// One site with state and counters.
+pub async fn get_overview(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<SiteOverviewRow>> {
+    sqlx::query_as("SELECT * FROM site_overview WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// A page of the filtered site list, plus the number of all matching sites.
+pub async fn list_overview(
+    pool: &SqlitePool,
+    filter: &SiteFilter,
+    limit: i64,
+    offset: i64,
+) -> sqlx::Result<(Vec<SiteOverviewRow>, i64)> {
+    let mut count = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM site_overview");
+    push_filter(&mut count, filter);
+    let total: i64 = count.build_query_scalar().fetch_one(pool).await?;
+
+    let mut select = QueryBuilder::<Sqlite>::new("SELECT * FROM site_overview");
+    push_filter(&mut select, filter);
+    select.push(match filter.sort {
+        SiteSort::Name => " ORDER BY name COLLATE NOCASE, id",
+        SiteSort::ErrorsDesc => {
+            " ORDER BY open_errors DESC, open_warnings DESC, name COLLATE NOCASE, id"
+        }
+        SiteSort::LastScanDesc => " ORDER BY last_scan_at DESC NULLS LAST, name COLLATE NOCASE, id",
+    });
+    select.push(" LIMIT ").push_bind(limit);
+    select.push(" OFFSET ").push_bind(offset);
+    let rows = select.build_query_as().fetch_all(pool).await?;
+
+    Ok((rows, total))
+}
+
+fn push_filter(query: &mut QueryBuilder<Sqlite>, filter: &SiteFilter) {
+    query.push(" WHERE 1 = 1");
+
+    if !filter.states.is_empty() {
+        query.push(" AND state IN (");
+        let mut states = query.separated(", ");
+        for state in &filter.states {
+            states.push_bind(state.as_str());
+        }
+        query.push(")");
+    }
+
+    match filter.has_issues {
+        Some(true) => {
+            query.push(" AND (open_errors > 0 OR open_warnings > 0)");
+        }
+        Some(false) => {
+            query.push(" AND open_errors = 0 AND open_warnings = 0");
+        }
+        None => {}
+    }
+
+    if let Some(search) = filter.search.as_deref().filter(|s| !s.is_empty()) {
+        let pattern = format!("%{}%", escape_like(search));
+        query
+            .push(" AND (name LIKE ")
+            .push_bind(pattern.clone())
+            .push(" ESCAPE '\\' OR origin LIKE ")
+            .push_bind(pattern)
+            .push(" ESCAPE '\\')");
+    }
+}
+
+/// Escapes the wildcards of a LIKE pattern (used with `ESCAPE '\'`).
+fn escape_like(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for c in value.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+/// Sets or lifts the `stopped` flag. Returns whether the site exists.
+pub async fn set_stopped(
+    conn: &mut SqliteConnection,
+    id: i64,
+    stopped: bool,
+    now: UnixSeconds,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query("UPDATE sites SET stopped = ?, updated_at = ? WHERE id = ?")
+        .bind(stopped)
+        .bind(now)
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Puts the crawl bookkeeping back to its initial values: not stopped, normal
+/// pace, no backoff, sitemap to be read again. Returns whether the site exists.
+pub async fn reset_crawl(
+    conn: &mut SqliteConnection,
+    id: i64,
+    now: UnixSeconds,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE sites SET
+             stopped = 0, throttle_factor = 1, backoff_until = NULL,
+             fault_streak = 0, clean_streak = 0, sitemap_checked_at = NULL,
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(now)
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn like_wildcards_are_escaped() {
+        assert_eq!(escape_like("50%_off\\"), "50\\%\\_off\\\\");
+        assert_eq!(escape_like("plain"), "plain");
+    }
+}

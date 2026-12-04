@@ -425,16 +425,26 @@ The dashboard is read-only (it has no database, only a cache) and uses only the
 ignore rules) are used by a small static admin frontend hosted on a separate
 Apache server (see [frontend.md](frontend.md)), or by hand with curl.
 
+The settings are flat keys, so each one maps to exactly one environment
+variable: `api_tokens` is `NACHTWACHE_API_TOKENS`, `smtp_host` is
+`NACHTWACHE_SMTP_HOST`. Sources, later ones win: built-in defaults,
+`nachtwache.toml` (or the file named by `NACHTWACHE_CONFIG`), the environment.
+Lists are comma-separated in the environment.
+
+Implemented so far (see `nachtwache.example.toml`):
+
 ```toml
-[server]
-bind = "127.0.0.1:8080"
-api_tokens = ["env:NACHTWACHE_API_TOKEN", "env:NACHTWACHE_UI_TOKEN"]
-cors_origins = []           # origin of the admin frontend, e.g. https://admin.example.org
+bind = "127.0.0.1:8080"     # default: 0.0.0.0:$PORT if PORT is set, else 127.0.0.1:8080
+api_tokens = ["…"]          # at least one, each at least 16 characters
+var_dir = "var"             # the database is <var_dir>/nachtwache.sqlite
+```
 
-[storage]
-database = "var/nachtwache.sqlite"
+Planned, added as the features that need them are built:
 
-[crawler]
+```toml
+cors_origins = []           # origin of the admin frontend, if it is on another domain
+static_dir = "ui"           # development only: serve the admin frontend
+
 user_agent = "nachtwache/0.1"
 max_concurrent_requests = 16
 per_ip_min_gap_s = 5
@@ -443,17 +453,15 @@ max_body_bytes = 5_000_000
 rescan_after_h = 24
 resolved_issue_retention_days = 90
 
-[smtp]                      # optional; no section = no emails
-host = "smtp.example.org"
-port = 587
-username = "env:SMTP_USER"
-password = "env:SMTP_PASSWORD"
-from = "nachtwache <nachtwache@example.org>"
+smtp_host = "smtp.example.org"   # no host = no emails
+smtp_port = 587
+smtp_username = "…"
+smtp_password = "…"
+smtp_from = "nachtwache <nachtwache@example.org>"
 
-[notifications]
-recipients = []             # receive the digest for all sites
+digest_recipients = []      # receive the digest for all sites
 digest_time = "07:00"
-timezone = "Europe/Berlin"
+digest_timezone = "Europe/Berlin"
 ```
 
 Email is one daily digest per recipient: the `error` issues opened since the
@@ -473,13 +481,20 @@ nachtwache/
 ├── ui/                         # static admin frontend, deployed to a web server
 ├── src/
 │   ├── main.rs                 # read config, open DB, start crawler + API
+│   ├── lib.rs                  # the modules; main.rs only wires them up
 │   ├── config.rs
 │   ├── app.rs                  # AppState: pool, http client, crawler handle
+│   ├── origin.rs               # Origin: any URL reduced to scheme + host + port
+│   ├── site.rs                 # SiteState, SiteSettings and their validation
+│   ├── time.rs                 # unix seconds in the database, RFC 3339 in the API
 │   │
 │   ├── api/
-│   │   ├── mod.rs              # router, auth middleware
+│   │   ├── mod.rs              # router
+│   │   ├── auth.rs             # bearer token middleware
 │   │   ├── error.rs            # ApiError → JSON
-│   │   ├── pagination.rs       # Pagination extractor + Paginated<T> envelope for all lists
+│   │   ├── extract.rs          # path and JSON extractors that fail with ApiError
+│   │   ├── pagination.rs       # ListQuery extractor + Paginated<T> envelope for all lists
+│   │   ├── system.rs           # health
 │   │   ├── sites.rs            # CRUD, start / rescan / stop
 │   │   ├── pages.rs            # page list, page detail, tags
 │   │   └── issues.rs
@@ -513,6 +528,9 @@ nachtwache/
 │       ├── pages.rs
 │       └── issues.rs
 └── tests/
+    ├── common/                 # the app on a temporary database, driven through its router
+    ├── api_sites.rs            # one file per API area
+    ├── api_pagination.rs
     ├── fixtures/               # sample HTML: TYPO3 oops, PHP errors, WP errors, …
     └── crawl.rs                # crawl a local test server end to end
 ```

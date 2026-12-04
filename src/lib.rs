@@ -1,0 +1,10 @@
+//! nachtwache: a crawler that watches websites for problems and serves the
+//! results through a JSON API. The design is described in `docs/`.
+
+pub mod api;
+pub mod app;
+pub mod config;
+pub mod db;
+pub mod origin;
+pub mod site;
+pub mod time;

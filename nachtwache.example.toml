@@ -1,0 +1,14 @@
+# Copy to `nachtwache.toml` for local development.
+# Every key can also be set as an environment variable with the prefix
+# NACHTWACHE_ (e.g. NACHTWACHE_API_TOKENS); the environment wins over this file.
+# NACHTWACHE_CONFIG points to a file somewhere else.
+
+# Address to listen on. Without it: 0.0.0.0:$PORT if PORT is set, else 127.0.0.1:8080.
+bind = "127.0.0.1:8080"
+
+# Bearer tokens accepted by the API, at least 16 characters each.
+# As an environment variable: a comma-separated list.
+api_tokens = ["change-me-to-a-long-random-value"]
+
+# Directory for runtime data. The database is <var_dir>/nachtwache.sqlite.
+var_dir = "var"
