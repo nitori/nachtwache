@@ -95,10 +95,11 @@ pub type FieldErrors = BTreeMap<String, String>;
 impl SiteSettings {
     /// Checks the settings and reports every invalid field under `settings.<name>`.
     pub fn validate(&self, errors: &mut FieldErrors) {
-        if self.interval_min_s < 1 {
+        // 0 is allowed: the pause between requests to one IP address still applies.
+        if self.interval_min_s < 0 {
             errors.insert(
                 "settings.interval_min_s".into(),
-                "must be at least 1".into(),
+                "must not be negative".into(),
             );
         }
         if self.interval_max_s < self.interval_min_s {
@@ -180,8 +181,8 @@ mod tests {
     #[test]
     fn intervals_and_limits_are_checked() {
         let settings = SiteSettings {
-            interval_min_s: 0,
-            interval_max_s: -1,
+            interval_min_s: -1,
+            interval_max_s: -2,
             max_pages: 0,
             ..SiteSettings::default()
         };

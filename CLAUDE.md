@@ -8,10 +8,12 @@ one request per site every 30–60 s, and runs each response through a set of
 checkers: HTTP errors, `noindex`, TYPO3 "Oops, an error occurred!", `t3://`
 links, PHP and WordPress error output, broken links, and more.
 
-**Status:** milestone 1 of 6 is implemented (`docs/plan.md` §8): config,
-database schema, API foundation (auth, errors, pagination) and the site
-endpoints including start / stop / rescan. There is no crawler yet, so nothing
-is fetched. The design lives in `docs/` and should be read before writing code.
+**Status:** milestones 1 and 2 of 6 are implemented (`docs/plan.md` §8):
+config, database schema, API foundation (auth, errors, pagination), site
+endpoints, and the crawl loop (fetching, link discovery, sources and scrapping,
+scheduling, retries and throttling) with the page endpoints. Not yet: checkers
+and issues (so every page is tagged `ok`), sitemaps, the admin frontend, email.
+The design lives in `docs/` and should be read before writing code.
 
 ## Docs
 
@@ -75,3 +77,8 @@ Rust (edition 2024), `tokio`, `axum`, `reqwest` (rustls), `sqlx` with SQLite,
   `query.envelope(items, total)`.
 - API tests go through the router in `tests/`, one file per API area, using
   `tests/common`.
+- `crawl/` keeps decisions (throttling, URL rules, what a response means) in
+  pure functions with unit tests, apart from the I/O. `crawl::worker::scan_next`
+  scans one page without pacing; crawl tests call it directly against the local
+  test website in `tests/common/fixture_site.rs`, so they need no waiting.
+- After a handler changes sites or pages, it calls `state.crawler.wake()`.

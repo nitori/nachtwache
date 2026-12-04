@@ -1,0 +1,273 @@
+//! Page endpoints of a site. See `docs/api.md`.
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Serialize;
+
+use super::error::{ApiError, ApiResult};
+use super::extract::ApiPath;
+use super::pagination::{ListQuery, Paginated};
+use super::sites::site_not_found;
+use crate::app::AppState;
+use crate::db;
+use crate::db::pages::{PageFilter, PageOverviewRow, PageSort, StatusFilter};
+use crate::page::{PageState, SourceKind};
+use crate::time::ApiTime;
+
+const SEVERITIES: [&str; 3] = ["error", "warning", "info"];
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/sites/{site_id}/pages", get(list))
+        .route("/sites/{site_id}/pages/{page_id}", get(show))
+        .route("/sites/{site_id}/pages/{page_id}/rescan", post(rescan))
+}
+
+// --- response types -------------------------------------------------------
+
+/// The Page object of the API.
+#[derive(Debug, Serialize)]
+struct PageResponse {
+    id: i64,
+    site_id: i64,
+    path: String,
+    url: String,
+    state: PageState,
+    tags: Vec<String>,
+    status: Option<i64>,
+    fetch_error: Option<String>,
+    content_type: Option<String>,
+    redirect_to: Option<String>,
+    response_ms: Option<i64>,
+    title: Option<String>,
+    indexable: Option<bool>,
+    in_sitemap: bool,
+    always_scan: bool,
+    source: Source,
+    open_errors: i64,
+    open_warnings: i64,
+    discovered_at: ApiTime,
+    last_scanned_at: Option<ApiTime>,
+    next_scan_at: ApiTime,
+}
+
+/// Where a page was found.
+#[derive(Debug, Serialize)]
+struct Source {
+    kind: SourceKind,
+    /// The page it was found on (`link`, `redirect`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    /// The sitemap it was listed in (`sitemap`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+/// The Page object with what only the detail view shows.
+#[derive(Debug, Serialize)]
+struct PageDetail {
+    #[serde(flatten)]
+    page: PageResponse,
+    /// Number of pages found through this page.
+    children_count: i64,
+    ignored_issues: i64,
+}
+
+impl PageResponse {
+    /// `fetching` says whether the crawler is requesting this page right now.
+    fn new(row: &PageOverviewRow, fetching: bool) -> Self {
+        let page = &row.page;
+
+        // A page without an open error or warning is `ok`; info tags stay next to it.
+        let mut tags = row.tags.0.clone();
+        if page.open_errors == 0 && page.open_warnings == 0 {
+            tags.insert(0, "ok".to_owned());
+        }
+
+        Self {
+            id: page.id,
+            site_id: page.site_id,
+            path: page.path.clone(),
+            url: format!("{}{}", row.origin, page.path),
+            state: if fetching {
+                PageState::Fetching
+            } else {
+                row.state
+            },
+            tags,
+            status: page.status,
+            fetch_error: page.fetch_error.clone(),
+            content_type: page.content_type.clone(),
+            redirect_to: page.redirect_to.clone(),
+            response_ms: page.response_ms,
+            title: page.title.clone(),
+            indexable: page.indexable,
+            in_sitemap: page.in_sitemap,
+            always_scan: page.always_scan,
+            source: Source {
+                kind: page.source_kind,
+                page_id: page.source_page_id,
+                path: row.source_path.clone(),
+                url: page.source_url.clone(),
+            },
+            open_errors: page.open_errors,
+            open_warnings: page.open_warnings,
+            discovered_at: page.discovered_at.into(),
+            last_scanned_at: ApiTime::opt(page.last_scanned_at),
+            // 0 marks an explicitly requested scan; it is due "now", not in 1970.
+            next_scan_at: page.next_scan_at.max(page.discovered_at).into(),
+        }
+    }
+}
+
+// --- query parsing --------------------------------------------------------
+
+fn parse_sort(value: Option<&str>) -> ApiResult<PageSort> {
+    match value {
+        None | Some("path") => Ok(PageSort::Path),
+        Some("-open_errors") => Ok(PageSort::OpenErrorsDesc),
+        Some("-last_scanned_at") => Ok(PageSort::LastScannedDesc),
+        Some("next_scan_at") => Ok(PageSort::NextScan),
+        Some(_) => Err(ApiError::field(
+            "sort",
+            "must be one of `path`, `-open_errors`, `-last_scanned_at`, `next_scan_at`",
+        )),
+    }
+}
+
+/// `404` is one status, `4xx` a class.
+fn parse_status(value: Option<&str>) -> ApiResult<Option<StatusFilter>> {
+    let Some(value) = value else { return Ok(None) };
+    let invalid = || {
+        ApiError::field(
+            "status",
+            "must be a status code like `404` or a class like `4xx`",
+        )
+    };
+
+    if let Some(class) = value.strip_suffix("xx") {
+        return match class.parse::<i64>() {
+            Ok(class @ 1..=5) => Ok(Some(StatusFilter::Class(class))),
+            _ => Err(invalid()),
+        };
+    }
+    match value.parse::<i64>() {
+        Ok(code @ 100..=599) => Ok(Some(StatusFilter::Exact(code))),
+        _ => Err(invalid()),
+    }
+}
+
+fn parse_severities(values: Vec<&str>) -> ApiResult<Vec<String>> {
+    values
+        .into_iter()
+        .map(|value| {
+            if SEVERITIES.contains(&value) {
+                Ok(value.to_owned())
+            } else {
+                Err(ApiError::field(
+                    "severity",
+                    "must be one of `error`, `warning`, `info`",
+                ))
+            }
+        })
+        .collect()
+}
+
+fn parse_id(name: &str, value: Option<&str>) -> ApiResult<Option<i64>> {
+    value
+        .map(|v| {
+            v.parse()
+                .map_err(|_| ApiError::field(name, "must be a whole number"))
+        })
+        .transpose()
+}
+
+// --- helpers --------------------------------------------------------------
+
+async fn require_site(state: &AppState, site_id: i64) -> ApiResult<()> {
+    match db::sites::get(&state.db, site_id).await? {
+        Some(_) => Ok(()),
+        None => Err(site_not_found(site_id)),
+    }
+}
+
+fn page_not_found(site_id: i64, page_id: i64) -> ApiError {
+    ApiError::not_found(format_args!("page {page_id} of site {site_id}"))
+}
+
+async fn load_page(state: &AppState, site_id: i64, page_id: i64) -> ApiResult<PageDetail> {
+    require_site(state, site_id).await?;
+    let row = db::pages::get_overview(&state.db, site_id, page_id)
+        .await?
+        .ok_or_else(|| page_not_found(site_id, page_id))?;
+    let fetching = state
+        .crawler
+        .current_page(site_id)
+        .is_some_and(|current| current.page_id == page_id);
+    Ok(PageDetail {
+        page: PageResponse::new(&row, fetching),
+        children_count: row.children_count,
+        ignored_issues: row.ignored_issues,
+    })
+}
+
+// --- handlers -------------------------------------------------------------
+
+/// `GET /sites/{site_id}/pages`
+async fn list(
+    State(state): State<AppState>,
+    ApiPath(site_id): ApiPath<i64>,
+    query: ListQuery,
+) -> ApiResult<Json<Paginated<PageResponse>>> {
+    require_site(&state, site_id).await?;
+
+    let fetching = state.crawler.fetching_page_ids();
+    let filter = PageFilter {
+        has_issues: query.bool("has_issues")?,
+        tags: query.all("tag").into_iter().map(str::to_owned).collect(),
+        severities: parse_severities(query.all("severity"))?,
+        states: query.parsed_all("state")?,
+        fetching: fetching.clone(),
+        status: parse_status(query.one("status"))?,
+        in_sitemap: query.bool("in_sitemap")?,
+        source_page_id: parse_id("source_page_id", query.one("source_page_id"))?,
+        search: query.one("q").map(str::to_owned),
+        sort: parse_sort(query.one("sort"))?,
+    };
+
+    let (rows, total) =
+        db::pages::list_overview(&state.db, site_id, &filter, query.limit, query.offset).await?;
+    let items = rows
+        .iter()
+        .map(|row| PageResponse::new(row, fetching.contains(&row.page.id)))
+        .collect();
+    Ok(Json(query.envelope(items, total)))
+}
+
+/// `GET /sites/{site_id}/pages/{page_id}`
+async fn show(
+    State(state): State<AppState>,
+    ApiPath((site_id, page_id)): ApiPath<(i64, i64)>,
+) -> ApiResult<Json<PageDetail>> {
+    Ok(Json(load_page(&state, site_id, page_id).await?))
+}
+
+/// `POST /sites/{site_id}/pages/{page_id}/rescan`: scan this page next.
+async fn rescan(
+    State(state): State<AppState>,
+    ApiPath((site_id, page_id)): ApiPath<(i64, i64)>,
+) -> ApiResult<(StatusCode, Json<PageDetail>)> {
+    require_site(&state, site_id).await?;
+    if !db::pages::request_scan(&state.db, site_id, page_id).await? {
+        return Err(page_not_found(site_id, page_id));
+    }
+    state.crawler.wake();
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(load_page(&state, site_id, page_id).await?),
+    ))
+}

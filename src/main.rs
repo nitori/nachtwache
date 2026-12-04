@@ -2,6 +2,7 @@ use anyhow::Context;
 use nachtwache::api;
 use nachtwache::app::AppState;
 use nachtwache::config::Config;
+use nachtwache::crawl::Crawler;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -19,6 +20,9 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState::new(config).await?;
     let pool = state.db.clone();
 
+    let crawler = Crawler::new(pool.clone(), &state.config, state.crawler.clone())?;
+    let crawler = tokio::spawn(crawler.run());
+
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("cannot listen on {addr}"))?;
@@ -29,6 +33,10 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("server error")?;
 
+    // Stops all site workers; requests in flight are aborted and the pages
+    // they were for stay due.
+    crawler.abort();
+    let _ = crawler.await;
     pool.close().await;
     tracing::info!("stopped");
     Ok(())

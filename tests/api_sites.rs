@@ -139,7 +139,7 @@ async fn invalid_input_is_reported_per_field() {
                 "name": "   ",
                 "always_scan": ["no-slash"],
                 "settings": {
-                    "interval_min_s": 0,
+                    "interval_min_s": -1,
                     "exclude_patterns": ["(unclosed"],
                     "notify_emails": ["nope"]
                 }

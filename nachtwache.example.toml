@@ -12,3 +12,23 @@ api_tokens = ["change-me-to-a-long-random-value"]
 
 # Directory for runtime data. The database is <var_dir>/nachtwache.sqlite.
 var_dir = "var"
+
+# --- crawler (the values shown are the defaults) ---
+
+# User-Agent of the crawler's requests.
+# user_agent = "nachtwache/0.1.0"
+
+# Requests in flight at the same time, across all sites.
+# max_concurrent_requests = 16
+
+# Minimum pause in seconds between two requests to the same IP address.
+# per_ip_min_gap_s = 5
+
+# A request that takes longer than this many seconds counts as failed.
+# request_timeout_s = 30
+
+# HTML bodies are read up to this many bytes; the rest is cut off.
+# max_body_bytes = 5000000
+
+# Hours until a scanned page is due again.
+# rescan_after_h = 24

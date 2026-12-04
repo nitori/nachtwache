@@ -6,6 +6,7 @@
 mod auth;
 pub mod error;
 mod extract;
+mod pages;
 pub mod pagination;
 mod sites;
 mod system;
@@ -20,13 +21,13 @@ use error::ApiError;
 
 /// Builds the complete router of the application.
 pub fn router(state: AppState) -> Router {
-    let protected =
-        Router::new()
-            .merge(sites::routes())
-            .route_layer(middleware::from_fn_with_state(
-                state.clone(),
-                auth::require_token,
-            ));
+    let protected = Router::new()
+        .merge(sites::routes())
+        .merge(pages::routes())
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_token,
+        ));
 
     let v1 = Router::new()
         .route("/health", get(system::health))

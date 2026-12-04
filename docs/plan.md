@@ -108,6 +108,7 @@ one go.
 
 **Priority** when more pages are due than fit (large sites):
 
+0. a page whose rescan was asked for through the API
 1. `always_scan` pages
 2. pages with open issues, and pages being retried
 3. pages never scanned
@@ -116,6 +117,16 @@ one go.
 
 At 30–60 s per request a site gets about 1 900 scans a day. A larger site
 simply rotates through group 5 over several days.
+
+The interval bounds are per-site settings. They may be set to 0; the gap
+between requests to one IP address (below) still applies then. After a restart
+a worker waits out the shortest interval since the site's last request, so
+restarts never cause a burst.
+
+A page that became known but is not due is found again without polling: the API
+wakes the crawler whenever sites or pages change (create, delete, start, stop,
+rescan), so changes take effect at once. Stopping a site aborts its request in
+flight.
 
 **Across sites**: all site workers run at the same time. Two limits apply:
 a global cap on concurrent requests, and a minimum gap between two requests to
@@ -437,6 +448,13 @@ Implemented so far (see `nachtwache.example.toml`):
 bind = "127.0.0.1:8080"     # default: 0.0.0.0:$PORT if PORT is set, else 127.0.0.1:8080
 api_tokens = ["…"]          # at least one, each at least 16 characters
 var_dir = "var"             # the database is <var_dir>/nachtwache.sqlite
+
+user_agent = "nachtwache/0.1.0"
+max_concurrent_requests = 16    # across all sites
+per_ip_min_gap_s = 5            # pause between two requests to one IP address
+request_timeout_s = 30
+max_body_bytes = 5_000_000      # larger bodies are cut off
+rescan_after_h = 24
 ```
 
 Planned, added as the features that need them are built:
@@ -445,12 +463,6 @@ Planned, added as the features that need them are built:
 cors_origins = []           # origin of the admin frontend, if it is on another domain
 static_dir = "ui"           # development only: serve the admin frontend
 
-user_agent = "nachtwache/0.1"
-max_concurrent_requests = 16
-per_ip_min_gap_s = 5
-request_timeout_s = 30
-max_body_bytes = 5_000_000
-rescan_after_h = 24
 resolved_issue_retention_days = 90
 
 smtp_host = "smtp.example.org"   # no host = no emails
@@ -486,6 +498,7 @@ nachtwache/
 │   ├── app.rs                  # AppState: pool, http client, crawler handle
 │   ├── origin.rs               # Origin: any URL reduced to scheme + host + port
 │   ├── site.rs                 # SiteState, SiteSettings and their validation
+│   ├── page.rs                 # PageState, SourceKind
 │   ├── time.rs                 # unix seconds in the database, RFC 3339 in the API
 │   │
 │   ├── api/
@@ -500,11 +513,12 @@ nachtwache/
 │   │   └── issues.rs
 │   │
 │   ├── crawl/
-│   │   ├── supervisor.rs       # one worker per site; reacts to create/delete/start/stop
-│   │   ├── worker.rs           # the per-site loop: wait, pick, scan, store
-│   │   ├── schedule.rs         # "next due page" query, next_scan_at, retries
-│   │   ├── throttle.rs         # per-site backoff, per-IP gate, global semaphore
-│   │   ├── fetch.rs            # reqwest wrapper (no auto-redirect, body limit)
+│   │   ├── mod.rs              # Crawler: one worker per site, reacts to create/delete/start/stop;
+│   │   │                       # CrawlerHandle: how the API wakes it and sees what it fetches
+│   │   ├── worker.rs           # the per-site loop: wait for the pace, scan the next due page
+│   │   ├── scan.rs             # one page: fetch, final answer or temporary fault, store
+│   │   ├── throttle.rs         # site pace and slow-down, retry delays, per-IP gate
+│   │   ├── fetch.rs            # reqwest wrapper (no auto-redirect, body limit, request slots)
 │   │   ├── links.rs            # link extraction and URL normalization
 │   │   ├── scrap.rs            # removing pages whose source link is gone
 │   │   ├── sitemap.rs          # sitemap, sitemap index, gzip

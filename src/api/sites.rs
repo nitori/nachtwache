@@ -68,7 +68,12 @@ struct IssueCounts {
 }
 
 impl SiteResponse {
-    fn new(row: SiteOverviewRow, always_scan: Vec<String>, now: UnixSeconds) -> Self {
+    fn new(
+        row: SiteOverviewRow,
+        always_scan: Vec<String>,
+        current_page: Option<String>,
+        now: UnixSeconds,
+    ) -> Self {
         let site = &row.site;
         Self {
             id: site.id,
@@ -82,7 +87,7 @@ impl SiteResponse {
                 pages_total: row.pages_total,
                 pages_queued: row.pages_queued,
                 pages_retrying: row.pages_retrying,
-                current_page: None,
+                current_page,
                 last_scan_at: ApiTime::opt(row.last_scan_at),
                 next_due_at: ApiTime::opt(row.next_due_at.filter(|_| row.state == SiteState::Idle)),
                 interval_s: site.interval_min_s * site.throttle_factor,
@@ -193,7 +198,7 @@ fn fail_if_invalid(errors: FieldErrors) -> ApiResult<()> {
 
 // --- helpers --------------------------------------------------------------
 
-fn site_not_found(id: i64) -> ApiError {
+pub(super) fn site_not_found(id: i64) -> ApiError {
     ApiError::not_found(format_args!("site {id}"))
 }
 
@@ -206,7 +211,13 @@ async fn load_site(state: &AppState, id: i64) -> ApiResult<SiteResponse> {
         .await?
         .remove(&id)
         .unwrap_or_default();
-    Ok(SiteResponse::new(row, always_scan, time::now()))
+    let current_page = state.crawler.current_page(id).map(|page| page.path);
+    Ok(SiteResponse::new(
+        row,
+        always_scan,
+        current_page,
+        time::now(),
+    ))
 }
 
 fn parse_sort(value: Option<&str>) -> ApiResult<SiteSort> {
@@ -245,7 +256,11 @@ async fn list(
         .into_iter()
         .map(|row| {
             let paths = always_scan.remove(&row.site.id).unwrap_or_default();
-            SiteResponse::new(row, paths, now)
+            let current_page = state
+                .crawler
+                .current_page(row.site.id)
+                .map(|page| page.path);
+            SiteResponse::new(row, paths, current_page, now)
         })
         .collect();
     Ok(Json(query.envelope(items, total)))
@@ -296,6 +311,7 @@ async fn create(
     };
     db::pages::set_always_scan(&mut tx, id, &always_scan, now).await?;
     tx.commit().await?;
+    state.crawler.wake();
 
     Ok((StatusCode::CREATED, Json(load_site(&state, id).await?)))
 }
@@ -348,6 +364,7 @@ async fn update(
         db::pages::set_always_scan(&mut tx, id, paths, now).await?;
     }
     tx.commit().await?;
+    state.crawler.wake();
 
     Ok(Json(load_site(&state, id).await?))
 }
@@ -355,6 +372,7 @@ async fn update(
 /// `DELETE /sites/{site_id}`
 async fn remove(State(state): State<AppState>, ApiPath(id): ApiPath<i64>) -> ApiResult<StatusCode> {
     if db::sites::delete(&state.db, id).await? {
+        state.crawler.wake();
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(site_not_found(id))
@@ -374,6 +392,7 @@ async fn start(
     let mut conn = state.db.acquire().await?;
     db::sites::set_stopped(&mut conn, id, false, time::now()).await?;
     drop(conn);
+    state.crawler.wake();
     Ok(Json(load_site(&state, id).await?))
 }
 
@@ -387,6 +406,7 @@ async fn stop(
         return Err(site_not_found(id));
     }
     drop(conn);
+    state.crawler.wake();
     Ok(Json(load_site(&state, id).await?))
 }
 
@@ -413,6 +433,7 @@ async fn rescan(
         db::pages::mark_all_due(&mut tx, id, now).await?;
     }
     tx.commit().await?;
+    state.crawler.wake();
 
     Ok(Json(load_site(&state, id).await?))
 }

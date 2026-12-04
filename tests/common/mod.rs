@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod fixture_site;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -29,6 +31,9 @@ impl TestApp {
         let config = Config {
             api_tokens: vec![TOKEN.to_owned()],
             var_dir: var_dir.path().to_owned(),
+            // The crawl tests hit one local server many times in a row.
+            per_ip_min_gap_s: 0,
+            request_timeout_s: 5,
             ..Config::default()
         };
         let state = AppState::new(config).await.expect("app state");

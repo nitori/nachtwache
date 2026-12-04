@@ -32,6 +32,19 @@ pub struct Config {
 
     /// Directory for runtime data (the SQLite database).
     pub var_dir: PathBuf,
+
+    /// `User-Agent` of the crawler's requests.
+    pub user_agent: String,
+    /// Requests in flight at the same time, across all sites.
+    pub max_concurrent_requests: usize,
+    /// Minimum pause between two requests to the same IP address, in seconds.
+    pub per_ip_min_gap_s: u64,
+    /// A request that takes longer than this many seconds counts as failed.
+    pub request_timeout_s: u64,
+    /// Bodies are read up to this size; the rest is cut off.
+    pub max_body_bytes: usize,
+    /// Hours until a scanned page is due again.
+    pub rescan_after_h: i64,
 }
 
 impl Default for Config {
@@ -40,6 +53,12 @@ impl Default for Config {
             bind: None,
             api_tokens: Vec::new(),
             var_dir: PathBuf::from("var"),
+            user_agent: concat!("nachtwache/", env!("CARGO_PKG_VERSION")).to_owned(),
+            max_concurrent_requests: 16,
+            per_ip_min_gap_s: 5,
+            request_timeout_s: 30,
+            max_body_bytes: 5_000_000,
+            rescan_after_h: 24,
         }
     }
 }
@@ -70,6 +89,15 @@ impl Config {
         }
         if self.api_tokens.iter().any(|t| t.len() < 16) {
             bail!("API tokens must be at least 16 characters long");
+        }
+        if self.max_concurrent_requests == 0 {
+            bail!("max_concurrent_requests must be at least 1");
+        }
+        if self.request_timeout_s == 0 {
+            bail!("request_timeout_s must be at least 1");
+        }
+        if self.rescan_after_h < 1 {
+            bail!("rescan_after_h must be at least 1");
         }
         Ok(())
     }

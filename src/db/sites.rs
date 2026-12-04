@@ -3,6 +3,8 @@
 use sqlx::types::Json;
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
+use super::escape_like;
+use crate::crawl::throttle::Pace;
 use crate::site::{SiteSettings, SiteState};
 use crate::time::UnixSeconds;
 
@@ -36,6 +38,16 @@ pub struct SiteRow {
 }
 
 impl SiteRow {
+    /// The crawl pace of the site.
+    pub fn pace(&self) -> Pace {
+        Pace {
+            throttle_factor: self.throttle_factor,
+            fault_streak: self.fault_streak,
+            clean_streak: self.clean_streak,
+            backoff_until: self.backoff_until,
+        }
+    }
+
     /// The user-changeable settings of the site.
     pub fn settings(&self) -> SiteSettings {
         SiteSettings {
@@ -243,16 +255,43 @@ fn push_filter(query: &mut QueryBuilder<Sqlite>, filter: &SiteFilter) {
     }
 }
 
-/// Escapes the wildcards of a LIKE pattern (used with `ESCAPE '\'`).
-fn escape_like(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for c in value.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            escaped.push('\\');
-        }
-        escaped.push(c);
-    }
-    escaped
+/// One site as stored, without the derived state and counters.
+pub async fn get(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<SiteRow>> {
+    sqlx::query_as("SELECT * FROM sites WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// Ids of the sites that should be crawled, i.e. all that aren't stopped.
+pub async fn crawlable_ids(pool: &SqlitePool) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar("SELECT id FROM sites WHERE stopped = 0 ORDER BY id")
+        .fetch_all(pool)
+        .await
+}
+
+/// Stores the crawl pace of a site after a request.
+pub async fn save_pace(
+    conn: &mut SqliteConnection,
+    id: i64,
+    pace: &Pace,
+    last_request_at: UnixSeconds,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sites SET
+             throttle_factor = ?, fault_streak = ?, clean_streak = ?,
+             backoff_until = ?, last_request_at = ?
+         WHERE id = ?",
+    )
+    .bind(pace.throttle_factor)
+    .bind(pace.fault_streak)
+    .bind(pace.clean_streak)
+    .bind(pace.backoff_until)
+    .bind(last_request_at)
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Sets or lifts the `stopped` flag. Returns whether the site exists.
@@ -290,15 +329,4 @@ pub async fn reset_crawl(
     .execute(conn)
     .await?;
     Ok(result.rows_affected() > 0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn like_wildcards_are_escaped() {
-        assert_eq!(escape_like("50%_off\\"), "50\\%\\_off\\\\");
-        assert_eq!(escape_like("plain"), "plain");
-    }
 }

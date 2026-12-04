@@ -1,17 +1,127 @@
-//! Queries on `pages`. For now only what the site endpoints need; the crawler
-//! adds the rest.
+//! Queries on `pages` and the `page_overview` view.
 
 use std::collections::HashMap;
 
+use sqlx::types::Json;
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
+use super::escape_like;
+use crate::page::{PageState, SourceKind};
 use crate::time::UnixSeconds;
+
+/// A row of `pages`.
+#[derive(Debug, Clone, FromRow)]
+pub struct PageRow {
+    pub id: i64,
+    pub site_id: i64,
+    pub path: String,
+
+    #[sqlx(try_from = "String")]
+    pub source_kind: SourceKind,
+    pub source_page_id: Option<i64>,
+    pub source_url: Option<String>,
+    pub always_scan: bool,
+    pub in_sitemap: bool,
+    pub discovered_at: UnixSeconds,
+
+    pub next_scan_at: UnixSeconds,
+    pub attempt: i64,
+    pub last_scanned_at: Option<UnixSeconds>,
+    pub scan_count: i64,
+    pub not_found_streak: i64,
+
+    pub status: Option<i64>,
+    pub fetch_error: Option<String>,
+    pub content_type: Option<String>,
+    pub redirect_to: Option<String>,
+    pub response_ms: Option<i64>,
+    pub title: Option<String>,
+    pub indexable: Option<bool>,
+
+    pub open_errors: i64,
+    pub open_warnings: i64,
+    pub had_issues: bool,
+}
+
+/// A row of `page_overview`: the page with its source, tags and derived state.
+#[derive(Debug, Clone, FromRow)]
+pub struct PageOverviewRow {
+    #[sqlx(flatten)]
+    pub page: PageRow,
+    pub origin: String,
+    pub source_path: Option<String>,
+    pub children_count: i64,
+    pub ignored_issues: i64,
+    /// Kinds of the open, non-ignored issues.
+    pub tags: Json<Vec<String>>,
+    /// Never `Fetching`: only the running crawler knows that.
+    #[sqlx(try_from = "String")]
+    pub state: PageState,
+}
 
 /// The path of a page together with the site it belongs to.
 #[derive(Debug, FromRow)]
 struct SitePath {
     site_id: i64,
     path: String,
+}
+
+/// A page found through another page.
+#[derive(Debug, Clone, FromRow)]
+pub struct ChildPage {
+    pub id: i64,
+    pub path: String,
+}
+
+/// What a finished scan learned about a page.
+#[derive(Debug, Clone, Default)]
+pub struct ScanResult {
+    pub status: Option<i64>,
+    pub fetch_error: Option<String>,
+    pub content_type: Option<String>,
+    pub redirect_to: Option<String>,
+    pub response_ms: Option<i64>,
+    pub title: Option<String>,
+    /// 404/410 scans in a row, including this one.
+    pub not_found_streak: i64,
+}
+
+/// HTTP status filter of the page list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusFilter {
+    /// One status code, e.g. 404.
+    Exact(i64),
+    /// A class: 4 for all 4xx.
+    Class(i64),
+}
+
+/// Sort orders of the page list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PageSort {
+    #[default]
+    Path,
+    OpenErrorsDesc,
+    LastScannedDesc,
+    NextScan,
+}
+
+/// Filters of the page list. Empty filters match everything.
+#[derive(Debug, Clone, Default)]
+pub struct PageFilter {
+    pub has_issues: Option<bool>,
+    /// Pages carrying any of these tags; `ok` means no open error or warning.
+    pub tags: Vec<String>,
+    /// Pages with an open issue of any of these severities.
+    pub severities: Vec<String>,
+    pub states: Vec<PageState>,
+    /// Ids of the pages being fetched right now, to tell `fetching` apart.
+    pub fetching: Vec<i64>,
+    pub status: Option<StatusFilter>,
+    pub in_sitemap: Option<bool>,
+    pub source_page_id: Option<i64>,
+    /// Substring of the path.
+    pub search: Option<String>,
+    pub sort: PageSort,
 }
 
 /// The `always_scan` paths of the given sites, sorted, keyed by site id.
@@ -109,4 +219,340 @@ pub async fn delete_all(conn: &mut SqliteConnection, site_id: i64) -> sqlx::Resu
         .execute(&mut *conn)
         .await?;
     Ok(())
+}
+
+// --- scheduling -------------------------------------------------------------
+
+/// `next_scan_at` of a page whose rescan was asked for explicitly. Such pages
+/// go ahead of everything else.
+pub const SCAN_NOW: UnixSeconds = 0;
+
+/// The due page of a site that should be scanned next, by priority:
+/// explicitly requested, `always_scan`, open issues or retrying, never
+/// scanned, had issues before, then the rest; longest-waiting first.
+pub async fn next_due(
+    pool: &SqlitePool,
+    site_id: i64,
+    now: UnixSeconds,
+) -> sqlx::Result<Option<PageRow>> {
+    sqlx::query_as(
+        "SELECT * FROM pages
+          WHERE site_id = ? AND next_scan_at <= ?
+          ORDER BY CASE
+                     WHEN next_scan_at = 0 THEN 0
+                     WHEN always_scan = 1 THEN 1
+                     WHEN open_errors > 0 OR open_warnings > 0 OR attempt > 0 THEN 2
+                     WHEN last_scanned_at IS NULL THEN 3
+                     WHEN had_issues = 1 THEN 4
+                     ELSE 5
+                   END,
+                   next_scan_at, id
+          LIMIT 1",
+    )
+    .bind(site_id)
+    .bind(now)
+    .fetch_optional(pool)
+    .await
+}
+
+/// When the earliest page of a site becomes due; `None` for a site without pages.
+pub async fn earliest_due_at(pool: &SqlitePool, site_id: i64) -> sqlx::Result<Option<UnixSeconds>> {
+    sqlx::query_scalar("SELECT MIN(next_scan_at) FROM pages WHERE site_id = ?")
+        .bind(site_id)
+        .fetch_one(pool)
+        .await
+}
+
+/// Makes one page due ahead of everything else. Returns whether it exists.
+pub async fn request_scan(pool: &SqlitePool, site_id: i64, page_id: i64) -> sqlx::Result<bool> {
+    let result =
+        sqlx::query("UPDATE pages SET next_scan_at = ?, attempt = 0 WHERE id = ? AND site_id = ?")
+            .bind(SCAN_NOW)
+            .bind(page_id)
+            .bind(site_id)
+            .execute(pool)
+            .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+// --- scan results -----------------------------------------------------------
+
+/// Records a temporary fault: the page keeps its last good result (title,
+/// links) and is tried again at `retry_at`.
+pub async fn record_retry(
+    conn: &mut SqliteConnection,
+    page_id: i64,
+    status: Option<i64>,
+    fetch_error: Option<&str>,
+    response_ms: Option<i64>,
+    retry_at: UnixSeconds,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE pages SET
+             status = ?, fetch_error = ?, response_ms = ?,
+             attempt = attempt + 1, next_scan_at = ?
+         WHERE id = ?",
+    )
+    .bind(status)
+    .bind(fetch_error)
+    .bind(response_ms)
+    .bind(retry_at)
+    .bind(page_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Records the result of a finished scan and schedules the next one.
+pub async fn record_result(
+    conn: &mut SqliteConnection,
+    page_id: i64,
+    result: &ScanResult,
+    now: UnixSeconds,
+    next_scan_at: UnixSeconds,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE pages SET
+             status = ?, fetch_error = ?, content_type = ?, redirect_to = ?,
+             response_ms = ?, title = ?, not_found_streak = ?,
+             attempt = 0, last_scanned_at = ?, next_scan_at = ?,
+             scan_count = scan_count + 1
+         WHERE id = ?",
+    )
+    .bind(result.status)
+    .bind(result.fetch_error.as_deref())
+    .bind(result.content_type.as_deref())
+    .bind(result.redirect_to.as_deref())
+    .bind(result.response_ms)
+    .bind(result.title.as_deref())
+    .bind(result.not_found_streak)
+    .bind(now)
+    .bind(next_scan_at)
+    .bind(page_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+// --- sources ----------------------------------------------------------------
+
+/// The pages that were found through the given page.
+pub async fn children(conn: &mut SqliteConnection, page_id: i64) -> sqlx::Result<Vec<ChildPage>> {
+    sqlx::query_as("SELECT id, path FROM pages WHERE source_page_id = ? ORDER BY path")
+        .bind(page_id)
+        .fetch_all(conn)
+        .await
+}
+
+/// Number of pages of a site.
+pub async fn count(conn: &mut SqliteConnection, site_id: i64) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM pages WHERE site_id = ?")
+        .bind(site_id)
+        .fetch_one(conn)
+        .await
+}
+
+/// Adds a page found on `source_page_id`, due at once. A path that is already
+/// known keeps its record and its source. Returns whether a page was added.
+pub async fn insert_found(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    source_page_id: i64,
+    kind: SourceKind,
+    path: &str,
+    now: UnixSeconds,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "INSERT INTO pages (site_id, path, source_kind, source_page_id, discovered_at, next_scan_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (site_id, path) DO NOTHING",
+    )
+    .bind(site_id)
+    .bind(path)
+    .bind(kind.as_str())
+    .bind(source_page_id)
+    .bind(now)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Deletes pages. Everything found through them goes with them (the foreign
+/// key cascades), and so do their issues.
+pub async fn delete_many(conn: &mut SqliteConnection, page_ids: &[i64]) -> sqlx::Result<u64> {
+    let mut deleted = 0;
+    // Stay well below SQLite's limit on bound parameters.
+    for chunk in page_ids.chunks(500) {
+        let mut query = QueryBuilder::<Sqlite>::new("DELETE FROM pages WHERE id IN (");
+        let mut ids = query.separated(", ");
+        for id in chunk {
+            ids.push_bind(*id);
+        }
+        query.push(")");
+        deleted += query.build().execute(&mut *conn).await?.rows_affected();
+    }
+    Ok(deleted)
+}
+
+// --- API reads --------------------------------------------------------------
+
+/// One page of a site with source, tags and state.
+pub async fn get_overview(
+    pool: &SqlitePool,
+    site_id: i64,
+    page_id: i64,
+) -> sqlx::Result<Option<PageOverviewRow>> {
+    sqlx::query_as("SELECT * FROM page_overview WHERE id = ? AND site_id = ?")
+        .bind(page_id)
+        .bind(site_id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// A page of the filtered page list of a site, plus the number of all matching pages.
+pub async fn list_overview(
+    pool: &SqlitePool,
+    site_id: i64,
+    filter: &PageFilter,
+    limit: i64,
+    offset: i64,
+) -> sqlx::Result<(Vec<PageOverviewRow>, i64)> {
+    let mut count = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM page_overview p");
+    push_filter(&mut count, site_id, filter);
+    let total: i64 = count.build_query_scalar().fetch_one(pool).await?;
+
+    let mut select = QueryBuilder::<Sqlite>::new("SELECT p.* FROM page_overview p");
+    push_filter(&mut select, site_id, filter);
+    select.push(match filter.sort {
+        PageSort::Path => " ORDER BY p.path, p.id",
+        PageSort::OpenErrorsDesc => {
+            " ORDER BY p.open_errors DESC, p.open_warnings DESC, p.path, p.id"
+        }
+        PageSort::LastScannedDesc => " ORDER BY p.last_scanned_at DESC NULLS LAST, p.path, p.id",
+        PageSort::NextScan => " ORDER BY p.next_scan_at, p.path, p.id",
+    });
+    select.push(" LIMIT ").push_bind(limit);
+    select.push(" OFFSET ").push_bind(offset);
+    let rows = select.build_query_as().fetch_all(pool).await?;
+
+    Ok((rows, total))
+}
+
+fn push_filter(query: &mut QueryBuilder<Sqlite>, site_id: i64, filter: &PageFilter) {
+    const OPEN_ISSUE: &str = "EXISTS (SELECT 1 FROM issues i
+                               WHERE i.page_id = p.id AND i.resolved_at IS NULL AND i.ignored = 0";
+
+    query.push(" WHERE p.site_id = ").push_bind(site_id);
+
+    match filter.has_issues {
+        Some(true) => {
+            query.push(" AND (p.open_errors > 0 OR p.open_warnings > 0)");
+        }
+        Some(false) => {
+            query.push(" AND p.open_errors = 0 AND p.open_warnings = 0");
+        }
+        None => {}
+    }
+
+    if !filter.tags.is_empty() {
+        query.push(" AND (0");
+        if filter.tags.iter().any(|tag| tag == "ok") {
+            query.push(" OR (p.open_errors = 0 AND p.open_warnings = 0)");
+        }
+        let kinds: Vec<&str> = filter
+            .tags
+            .iter()
+            .map(String::as_str)
+            .filter(|tag| *tag != "ok")
+            .collect();
+        if !kinds.is_empty() {
+            query.push(" OR ").push(OPEN_ISSUE).push(" AND i.kind IN (");
+            let mut list = query.separated(", ");
+            for kind in kinds {
+                list.push_bind(kind.to_owned());
+            }
+            query.push("))");
+        }
+        query.push(")");
+    }
+
+    if !filter.severities.is_empty() {
+        query
+            .push(" AND ")
+            .push(OPEN_ISSUE)
+            .push(" AND i.severity IN (");
+        let mut list = query.separated(", ");
+        for severity in &filter.severities {
+            list.push_bind(severity.clone());
+        }
+        query.push("))");
+    }
+
+    if !filter.states.is_empty() {
+        // The view can't know `fetching`; the ids of those pages are passed in.
+        let stored: Vec<&str> = filter
+            .states
+            .iter()
+            .filter(|state| **state != PageState::Fetching)
+            .map(|state| state.as_str())
+            .collect();
+        let wants_fetching = filter.states.contains(&PageState::Fetching);
+
+        query.push(" AND (0");
+        if !stored.is_empty() {
+            query.push(" OR (p.state IN (");
+            let mut list = query.separated(", ");
+            for state in stored {
+                list.push_bind(state);
+            }
+            query.push(")");
+            push_id_list(query, " AND p.id NOT IN (", &filter.fetching);
+            query.push(")");
+        }
+        if wants_fetching {
+            push_id_list(query, " OR p.id IN (", &filter.fetching);
+        }
+        query.push(")");
+    }
+
+    match filter.status {
+        Some(StatusFilter::Exact(code)) => {
+            query.push(" AND p.status = ").push_bind(code);
+        }
+        Some(StatusFilter::Class(class)) => {
+            query
+                .push(" AND p.status >= ")
+                .push_bind(class * 100)
+                .push(" AND p.status < ")
+                .push_bind(class * 100 + 100);
+        }
+        None => {}
+    }
+
+    if let Some(in_sitemap) = filter.in_sitemap {
+        query.push(" AND p.in_sitemap = ").push_bind(in_sitemap);
+    }
+    if let Some(source) = filter.source_page_id {
+        query.push(" AND p.source_page_id = ").push_bind(source);
+    }
+    if let Some(search) = filter.search.as_deref().filter(|s| !s.is_empty()) {
+        query
+            .push(" AND p.path LIKE ")
+            .push_bind(format!("%{}%", escape_like(search)))
+            .push(" ESCAPE '\\'");
+    }
+}
+
+/// Pushes `<prefix>id, id, …)`; nothing at all for an empty list.
+fn push_id_list(query: &mut QueryBuilder<Sqlite>, prefix: &str, ids: &[i64]) {
+    if ids.is_empty() {
+        return;
+    }
+    query.push(prefix);
+    let mut list = query.separated(", ");
+    for id in ids {
+        list.push_bind(*id);
+    }
+    query.push(")");
 }
