@@ -1,0 +1,13 @@
+.git
+.github
+.idea
+.claude
+.env*
+# Local configuration with tokens.
+nachtwache.toml
+target
+var
+docs
+ui
+tests
+Dockerfile

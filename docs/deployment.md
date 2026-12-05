@@ -1,6 +1,7 @@
 # nachtwache — Container Image and Deployment Plan
 
-Status: draft. Related: [plan.md](plan.md), [frontend.md](frontend.md).
+Status: implemented (`Dockerfile`, `docker-entrypoint.sh`, `.dockerignore`,
+`.github/workflows/docker.yml`). Related: [plan.md](plan.md), [frontend.md](frontend.md).
 
 The setup has three parts: a multi-stage `Dockerfile`, a
 `docker-entrypoint.sh` that fixes the data directory's ownership, and a GitHub
@@ -17,7 +18,7 @@ workflow that pushes the image to `ghcr.io`.
 - Layer cache through `type=gha`.
 - Permissions: `contents: read`, `packages: write`.
 
-It needs the repository to be on GitHub; there is no remote yet.
+The actions are pinned to their major versions (`actions/checkout@v7`, …).
 
 ## 2. Dockerfile
 
@@ -95,11 +96,24 @@ app user over to it, and drops privileges with `setpriv`. Started with
 .idea
 .claude
 .env*
+nachtwache.toml
 target
 var
 docs
 ui
+tests
 Dockerfile
+```
+
+`.gitattributes` keeps `*.sh` on LF line endings, so a checkout on Windows
+does not break the entrypoint.
+
+To try the image locally:
+
+```sh
+docker build -t nachtwache .
+docker run --rm -p 8000:8000 -v nachtwache-var:/app/var \
+    -e NACHTWACHE_API_TOKENS=<token> nachtwache
 ```
 
 ## 4. Configuration in the container

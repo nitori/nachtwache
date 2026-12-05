@@ -14,8 +14,9 @@ config, database schema, API foundation (auth, errors, pagination), site
 endpoints, the crawl loop (fetching, link discovery, sources and scrapping,
 scheduling, retries and throttling) with the page endpoints, the checkers
 with issues, tags and ignore rules, robots.txt, sitemaps and site-level
-issues, and the admin frontend in `ui/`. Not yet: the email digest and
-pruning of resolved issues, the container image.
+issues, and the admin frontend in `ui/`. The container image and its GitHub
+workflow exist (`docs/deployment.md`). Not yet: the email digest and pruning
+of resolved issues.
 The design lives in `docs/` and should be read before writing code.
 
 ## Docs
