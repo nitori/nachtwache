@@ -539,19 +539,17 @@ pub async fn insert_from_sitemap(
     Ok(())
 }
 
-/// Deletes the pages that are only known from a sitemap and no longer listed,
-/// with everything found through them. Returns how many were listed pages.
-pub async fn delete_unlisted_sitemap_pages(
+/// The pages of a site that are only known from a sitemap.
+pub async fn sitemap_pages(
     conn: &mut SqliteConnection,
     site_id: i64,
-) -> sqlx::Result<u64> {
-    let result = sqlx::query(
-        "DELETE FROM pages WHERE site_id = ? AND source_kind = 'sitemap' AND in_sitemap = 0",
+) -> sqlx::Result<Vec<ChildPage>> {
+    sqlx::query_as(
+        "SELECT id, path, source_kind FROM pages WHERE site_id = ? AND source_kind = 'sitemap'",
     )
     .bind(site_id)
-    .execute(conn)
-    .await?;
-    Ok(result.rows_affected())
+    .fetch_all(conn)
+    .await
 }
 
 /// Whether none of the `always_scan` pages of a site could be reached: each

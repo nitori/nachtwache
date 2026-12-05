@@ -148,6 +148,7 @@ pub async fn refresh(ctx: &ScanContext, site: &SiteRow) -> anyhow::Result<()> {
     // The kinds this reading can decide about; their other open issues resolve.
     let mut decided = Vec::new();
     let mut complete = true;
+    let week = sample_week(time::now());
 
     // robots.txt
     let mut queue: VecDeque<Url> = VecDeque::new();
@@ -181,7 +182,11 @@ pub async fn refresh(ctx: &ScanContext, site: &SiteRow) -> anyhow::Result<()> {
 
     // Path -> the sitemap that lists it.
     let mut listed: BTreeMap<String, String> = BTreeMap::new();
+    // The listed paths that become pages because they are listed.
+    let mut wanted: BTreeSet<String> = BTreeSet::new();
     let mut seen: BTreeSet<Url> = queue.iter().cloned().collect();
+    // The sitemaps that an index names; all others stand for themselves.
+    let mut from_index: BTreeSet<Url> = BTreeSet::new();
     let mut files = 0;
     while let Some(url) = queue.pop_front() {
         if files >= MAX_FILES {
@@ -206,12 +211,24 @@ pub async fn refresh(ctx: &ScanContext, site: &SiteRow) -> anyhow::Result<()> {
         let parsed = tokio::task::spawn_blocking(move || parse(&body)).await?;
         match parsed {
             Ok(Sitemap::Urls(locations)) => {
-                for location in locations {
-                    if let Ok(location) = Url::parse(&location)
-                        && let Target::Internal(path) = rules.classify(location)
-                    {
-                        listed.entry(path).or_insert_with(|| url.to_string());
-                    }
+                let paths: Vec<String> = locations
+                    .iter()
+                    .filter_map(|location| Url::parse(location).ok())
+                    .filter_map(|location| match rules.classify(location) {
+                        Target::Internal(path) => Some(path),
+                        _ => None,
+                    })
+                    .collect();
+                // Next to the sitemap of the pages, an index names sitemaps
+                // of records (news, jobs, …). A few of each kind show
+                // whether their pages work.
+                if from_index.contains(&url) && !is_pages_sitemap(&url) {
+                    wanted.extend(sample(&paths, week).into_iter().cloned());
+                } else {
+                    wanted.extend(paths.iter().cloned());
+                }
+                for path in paths {
+                    listed.entry(path).or_insert_with(|| url.to_string());
                 }
             }
             Ok(Sitemap::Index(locations)) => {
@@ -220,6 +237,7 @@ pub async fn refresh(ctx: &ScanContext, site: &SiteRow) -> anyhow::Result<()> {
                         && on_site(&location, &rules)
                         && seen.insert(location.clone())
                     {
+                        from_index.insert(location.clone());
                         queue.push_back(location);
                     }
                 }
@@ -234,8 +252,16 @@ pub async fn refresh(ctx: &ScanContext, site: &SiteRow) -> anyhow::Result<()> {
     findings.retain(|finding| checks.enabled(finding.kind));
     let now = time::now();
     let mut tx = ctx.db.begin().await?;
-    let sync =
-        scrap::sync_sitemap(&mut tx, site.id, site.max_pages, &listed, complete, now).await?;
+    let sync = scrap::sync_sitemap(
+        &mut tx,
+        site.id,
+        site.max_pages,
+        &listed,
+        &wanted,
+        complete,
+        now,
+    )
+    .await?;
     sync::site_findings(&mut tx, site.id, &decided, &findings, now).await?;
     db::sites::set_sitemap_checked(&mut tx, site.id, now).await?;
     tx.commit().await?;
@@ -250,6 +276,50 @@ pub async fn refresh(ctx: &ScanContext, site: &SiteRow) -> anyhow::Result<()> {
         "sitemaps read"
     );
     Ok(())
+}
+
+/// How many entries of a sitemap of records become pages.
+const SAMPLE_SIZE: usize = 10;
+
+/// Whether a sitemap that an index names is the one of the site's pages, by
+/// its name: `?sitemap=pages` or a path segment `pages`. Everything else in
+/// an index lists records of some kind.
+fn is_pages_sitemap(url: &Url) -> bool {
+    url.query_pairs()
+        .any(|(name, value)| name == "sitemap" && value == "pages")
+        || url
+            .path_segments()
+            .is_some_and(|mut segments| segments.any(|segment| segment == "pages"))
+}
+
+/// How long a sample stays the same.
+const SAMPLE_PERIOD_S: i64 = 7 * 86_400;
+
+/// The number of the week a point in time is in; the sample changes with it.
+fn sample_week(now: UnixSeconds) -> i64 {
+    now.div_euclid(SAMPLE_PERIOD_S)
+}
+
+/// A few of the given paths, picked by a hash of the week and each path. It
+/// looks random, but within a week the same list gives the same pick, so the
+/// daily readings don't drop and add pages. Each week picks others, so over
+/// time more of the records are looked at.
+fn sample(paths: &[String], week: i64) -> Vec<&String> {
+    let seed = fnv1a(FNV_START, &week.to_le_bytes());
+    let mut picked: Vec<&String> = paths.iter().collect();
+    picked.sort_by_key(|path| (fnv1a(seed, path.as_bytes()), *path));
+    picked.dedup();
+    picked.truncate(SAMPLE_SIZE);
+    picked
+}
+
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a: a hash that is the same in every build, unlike the standard one.
+fn fnv1a(start: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(start, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// Whether a URL belongs to the site. Sitemaps elsewhere are not followed.
@@ -329,6 +399,57 @@ mod tests {
 
         assert_eq!(parse(&packed), parse(URLSET.as_bytes()));
         assert!(parse(&packed[..20]).is_err(), "a cut-off file");
+    }
+
+    #[test]
+    fn the_sitemap_of_the_pages_is_known_by_its_name() {
+        for pages in [
+            "https://www.example.org/sitemap.xml?sitemap=pages&cHash=abc",
+            "https://www.example.org/sitemap-type/pages/sitemap.xml",
+            "https://www.example.org/en/sitemap.xml?type=1533906435&sitemap=pages",
+        ] {
+            assert!(is_pages_sitemap(&Url::parse(pages).unwrap()), "{pages}");
+        }
+        for records in [
+            "https://www.example.org/sitemap.xml?sitemap=news&cHash=abc",
+            "https://www.example.org/sitemap-type/news/sitemap.xml",
+            "https://www.example.org/sitemap-pages.xml",
+            "https://www.example.org/sitemap.xml?sitemap=landingpages",
+        ] {
+            assert!(
+                !is_pages_sitemap(&Url::parse(records).unwrap()),
+                "{records}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sample_is_small_and_stays_the_same_for_a_week() {
+        let paths: Vec<String> = (1..=200).map(|n| format!("/news/{n}/")).collect();
+        let week = sample_week(1_800_000_000);
+        let picked = sample(&paths, week);
+        assert_eq!(picked.len(), SAMPLE_SIZE);
+        // Not simply the first ones.
+        assert!(picked.iter().any(|path| !paths[..20].contains(path)));
+
+        // The order of the list makes no difference, and a new entry changes
+        // at most one of the picked.
+        let mut more: Vec<String> = paths.iter().rev().cloned().collect();
+        assert_eq!(sample(&more, week), picked);
+        more.push("/news/201/".to_owned());
+        let kept = sample(&more, week)
+            .into_iter()
+            .filter(|path| picked.contains(path))
+            .count();
+        assert!(kept >= SAMPLE_SIZE - 1);
+
+        // The days of a week share a sample; the next week picks others.
+        assert_eq!(sample_week(1_800_000_000 + 86_400), week);
+        assert_eq!(sample_week(1_800_000_000 + 7 * 86_400), week + 1);
+        assert_ne!(sample(&paths, week + 1), picked);
+
+        // A short list is taken whole.
+        assert_eq!(sample(&paths[..3], week).len(), 3);
     }
 
     #[test]

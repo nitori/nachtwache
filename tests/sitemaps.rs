@@ -177,6 +177,86 @@ async fn robots_txt_names_the_sitemaps_and_indexes_are_followed() {
 }
 
 #[tokio::test]
+async fn of_a_sitemap_of_records_only_a_sample_becomes_pages() {
+    let crawl = Crawl::new().await;
+    let origin = crawl.web.origin.clone();
+    // One of the records is linked, so it is a page anyway.
+    crawl.web.page("/", "Start", &["/news/1/"]);
+
+    let seiten: Vec<String> = (1..=15).map(|n| format!("/seite/{n}/")).collect();
+    let news: Vec<String> = (1..=40).map(|n| format!("/news/{n}/")).collect();
+    for path in seiten.iter().chain(&news) {
+        crawl.web.page(path, path, &[]);
+    }
+    crawl.web.set(
+        "/sitemap.xml",
+        xml(&format!(
+            "<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\
+             <sitemap><loc>{origin}/sitemap.xml?sitemap=pages</loc></sitemap>\
+             <sitemap><loc>{origin}/sitemap.xml?sitemap=news</loc></sitemap>\
+             </sitemapindex>"
+        )),
+    );
+    let listing = |paths: &[String]| {
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        xml(&urlset(&crawl, &paths))
+    };
+    crawl
+        .web
+        .set("/sitemap.xml?sitemap=pages", listing(&seiten));
+    crawl.web.set("/sitemap.xml?sitemap=news", listing(&news));
+    crawl.run().await;
+
+    let pages = crawl.pages().await;
+    let count = |prefix: &str| pages.keys().filter(|path| path.starts_with(prefix)).count();
+    // Every page, but of the records only ten, next to the linked one unless
+    // it is one of the ten (which ten changes from week to week).
+    assert_eq!(count("/seite/"), 15);
+    let linked = usize::from(pages["/news/1/"]["source"]["kind"] == "link");
+    assert_eq!(count("/news/"), 10 + linked);
+
+    // The same ten on the next day: nothing is dropped, nothing is new.
+    let before: Vec<String> = pages.keys().cloned().collect();
+    next_day(&crawl).await;
+    assert_eq!(crawl.paths().await, before);
+    // A record that is a page for another reason still says it is listed.
+    assert_eq!(crawl.page("/news/1/").await["in_sitemap"], true);
+}
+
+#[tokio::test]
+async fn records_listed_in_full_before_shrink_to_the_sample() {
+    let crawl = Crawl::new().await;
+    let origin = crawl.web.origin.clone();
+    crawl.web.page("/", "Start", &[]);
+    let news: Vec<String> = (1..=40).map(|n| format!("/news/{n}/")).collect();
+    for path in &news {
+        crawl.web.page(path, path, &[]);
+    }
+    let paths: Vec<&str> = news.iter().map(String::as_str).collect();
+
+    // A sitemap that stands for itself is read in full.
+    crawl.web.set("/sitemap.xml", xml(&urlset(&crawl, &paths)));
+    crawl.run().await;
+    assert_eq!(crawl.paths().await.len(), 41);
+
+    // The same entries as one of the sitemaps of an index.
+    crawl.web.set(
+        "/sitemap.xml",
+        xml(&format!(
+            "<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\
+             <sitemap><loc>{origin}/sitemap-type/news/sitemap.xml</loc></sitemap>\
+             </sitemapindex>"
+        )),
+    );
+    crawl.web.set(
+        "/sitemap-type/news/sitemap.xml",
+        xml(&urlset(&crawl, &paths)),
+    );
+    next_day(&crawl).await;
+    assert_eq!(crawl.paths().await.len(), 11);
+}
+
+#[tokio::test]
 async fn url_rules_and_the_page_cap_apply_to_sitemap_entries() {
     let crawl = Crawl::with_settings(json!({
         "max_pages": 3,

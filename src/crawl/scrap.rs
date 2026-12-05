@@ -4,7 +4,7 @@
 //! to a page, that page is scrapped, together with everything found through
 //! it. It may be found again later through another page.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sqlx::SqliteConnection;
 
@@ -71,19 +71,22 @@ pub async fn sync_children(
 }
 
 /// Makes the pages of a site match its sitemaps. `listed` maps each listed
-/// path to the sitemap it is in.
+/// path to the sitemap it is in; `wanted` are the listed paths that become
+/// pages for being listed (of a sitemap of records only a sample is).
 ///
-/// - A listed path that is new to the site becomes a page with the sitemap as
+/// - A wanted path that is new to the site becomes a page with the sitemap as
 ///   its source, up to the site's `max_pages`.
 /// - `in_sitemap` is set on every listed page, however it was found.
 /// - With `complete` (every sitemap file was read), the flag is cleared on
-///   pages that are no longer listed, and those that were only known from a
-///   sitemap are deleted. Otherwise nothing is taken away.
+///   pages that are no longer listed, and the pages that were only known from
+///   a sitemap and are not wanted any more are deleted. Otherwise nothing is
+///   taken away.
 pub async fn sync_sitemap(
     conn: &mut SqliteConnection,
     site_id: i64,
     max_pages: i64,
     listed: &BTreeMap<String, String>,
+    wanted: &BTreeSet<String>,
     complete: bool,
     now: UnixSeconds,
 ) -> sqlx::Result<ChildSync> {
@@ -94,7 +97,13 @@ pub async fn sync_sitemap(
     }
     let mut unknown = mark_listed(conn, site_id, listed).await?;
     if complete {
-        sync.removed = db::pages::delete_unlisted_sitemap_pages(conn, site_id).await?;
+        let gone: Vec<i64> = db::pages::sitemap_pages(conn, site_id)
+            .await?
+            .into_iter()
+            .filter(|page| !wanted.contains(&page.path))
+            .map(|page| page.id)
+            .collect();
+        sync.removed = db::pages::delete_many(conn, &gone).await?;
         if sync.removed > 0 {
             // A listed page can have been found through one that just went.
             unknown = mark_listed(conn, site_id, listed).await?;
@@ -104,6 +113,9 @@ pub async fn sync_sitemap(
     // Deleting first makes room under the cap for what is listed now.
     let mut total = db::pages::count(conn, site_id).await?;
     for (path, sitemap_url) in unknown {
+        if !wanted.contains(path) {
+            continue;
+        }
         if total >= max_pages {
             break;
         }

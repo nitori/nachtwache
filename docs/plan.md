@@ -83,6 +83,19 @@ are tags without being problems. The dashboard filters and groups pages by tag.
    - Only sitemaps on the site's own origin are read, at most 50 files.
    - The site's URL rules (`exclude_patterns`, `ignore_query_params`,
      `max_pages`) apply to the listed URLs as they do to links.
+   - A sitemap index usually names one sitemap of the site's pages and
+     further ones of records (news, jobs, events, …), often thousands that
+     all come from one template. The sitemap of the pages is read in full: it
+     is the one named `pages` (`?sitemap=pages` or a path segment `pages`).
+     Of every other sitemap in an index, only a sample of 10 entries becomes
+     pages. A sitemap that no index names is read in full.
+   - The sample is picked by a hash of the week and each path. It looks
+     random, but for a week the same sitemap gives the same sample, so the
+     daily readings don't drop and add pages; a sitemap that changes a little
+     changes the sample a little. Each week picks other records, so over time
+     more of them are looked at. The price: last week's sampled pages are
+     scrapped with their issues, unless something links to them.
+   - Records that are not sampled are still crawled when a page links to them.
    - Every listed page gets `in_sitemap`, however it was found. A page that
      the sitemap named first has the sitemap as its source.
    - Sitemaps are read with a simple pattern for `<loc>` instead of an XML
@@ -126,7 +139,7 @@ The page list should only hold URLs that are still reachable through the site.
 - When a page is scanned **successfully** (2xx, HTML parsed), every page whose
   source is this page and whose link is no longer on it is scrapped.
 - A page with source kind `sitemap` is scrapped when it disappears from the
-  sitemap. That needs a complete reading: if `robots.txt` or one of the
+  sitemap, or is a record that is no longer in the sample. That needs a complete reading: if `robots.txt` or one of the
   sitemap files could not be fetched (5xx, timeout), nothing is taken away
   that day.
 - Scrapping a page also scraps the pages that were found through it (their
