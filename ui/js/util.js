@@ -71,6 +71,32 @@ export function clip(el) {
   return el;
 }
 
+/**
+ * A checkbox whose state is kept in the browser, so it is the same after a
+ * reload and on every site. `name` tells the kept choices apart.
+ */
+export function rememberedCheckbox(name, fallback, onchange) {
+  const key = `nachtwache.${name}`;
+  let stored = null;
+  try {
+    stored = localStorage.getItem(key);
+  } catch {
+    // No storage (private mode, blocked): the choice lasts until the reload.
+  }
+  return h('input', {
+    type: 'checkbox',
+    checked: stored == null ? fallback : stored === '1',
+    onchange: (event) => {
+      try {
+        localStorage.setItem(key, event.target.checked ? '1' : '0');
+      } catch {
+        // See above.
+      }
+      onchange();
+    },
+  });
+}
+
 export function button(label, onclick, kind = '') {
   return h('button', { type: 'button', class: kind, onclick }, label);
 }

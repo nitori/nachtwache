@@ -2,7 +2,7 @@
 
 import { api } from '../api.js';
 import { filterBar, pagedTable } from '../list.js';
-import { badge, button, clip, debounce, fill, h, run, select, tag, time, toast } from '../util.js';
+import { badge, button, clip, debounce, fill, h, rememberedCheckbox, run, select, tag, time, toast } from '../util.js';
 
 export async function pagesTab(site) {
   let selectedTag = null;
@@ -10,7 +10,7 @@ export async function pagesTab(site) {
   let severities = {};
 
   const tagBar = h('div', { class: 'tagbar' });
-  const onlyIssues = h('input', { type: 'checkbox', checked: true, onchange: () => table.reload() });
+  const onlyIssues = rememberedCheckbox('pages.onlyIssues', true, () => table.reload());
   const state = select([['', 'any state'], 'queued', 'fetching', 'retrying', 'done'], {
     onchange: () => table.reload(),
   });
