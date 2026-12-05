@@ -381,13 +381,17 @@ fn push_filter(query: &mut QueryBuilder<Sqlite>, filter: &IssueFilter) {
 }
 
 /// Number of pages of a site without an open error or warning: the `ok` tag.
+/// Files are not counted, as they are not listed.
 pub async fn ok_page_count(pool: &SqlitePool, site_id: i64) -> sqlx::Result<i64> {
-    sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pages WHERE site_id = ? AND open_errors = 0 AND open_warnings = 0",
-    )
-    .bind(site_id)
-    .fetch_one(pool)
-    .await
+    let sql = format!(
+        "SELECT COUNT(*) FROM pages p WHERE p.site_id = ? AND {} AND NOT {}",
+        super::pages::IS_OK,
+        super::pages::IS_FILE
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(site_id)
+        .fetch_one(pool)
+        .await
 }
 
 /// The tags of a site's pages: each kind of open, counting issue with the

@@ -70,6 +70,7 @@ pub mod kind {
     pub const WP_DB_ERROR: &str = "wp_db_error";
     pub const CUSTOM_PATTERN: &str = "custom_pattern";
     pub const EMPTY_PAGE: &str = "empty_page";
+    pub const PAGE_TOO_LARGE: &str = "page_too_large";
     pub const NOT_HTML: &str = "not_html";
 
     // About a link on the page; found when the link's target is scanned.
@@ -100,7 +101,7 @@ pub mod kind {
 
     /// Every kind an issue on a page can have. These can be silenced with
     /// ignore rules.
-    pub const PAGE_KINDS: [&str; 21] = [
+    pub const PAGE_KINDS: [&str; 22] = [
         NOT_FOUND,
         HTTP_4XX,
         HTTP_5XX,
@@ -118,6 +119,7 @@ pub mod kind {
         WP_DB_ERROR,
         CUSTOM_PATTERN,
         EMPTY_PAGE,
+        PAGE_TOO_LARGE,
         NOT_HTML,
         BROKEN_LINK,
         LINK_TO_REDIRECT,

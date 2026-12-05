@@ -1,12 +1,15 @@
 //! The content of the page: nothing there at all, or one of the site's own
 //! error texts.
 
+use reqwest::header::CONTENT_LENGTH;
 use scraper::{ElementRef, Html};
 use serde_json::json;
 
 use super::{PageContext, first_match};
+use crate::crawl::fetch::Fetched;
 use crate::html::selector;
 use crate::issues::{Finding, kind};
+use crate::size;
 
 /// Elements that show something without containing text.
 const MEDIA: &str = "img, picture, svg, video, audio, iframe, object, embed, canvas, input, button";
@@ -20,6 +23,12 @@ pub fn check(page: &PageContext<'_>, out: &mut Vec<Finding>) {
             kind::EMPTY_PAGE,
             "Is delivered without any visible content",
         ));
+    }
+
+    if let Some(response) = page.response()
+        && let Some(limit) = response.cut_off_at
+    {
+        out.push(too_large(limit, announced_length(response)));
     }
 
     if let Some(body) = page.body() {
@@ -40,6 +49,39 @@ pub fn check(page: &PageContext<'_>, out: &mut Vec<Finding>) {
             }
         }
     }
+}
+
+/// The HTML went over the size limit. Everything after the limit was neither
+/// checked nor searched for links, and HTML of that size is rarely intended.
+fn too_large(limit: usize, announced: Option<usize>) -> Finding {
+    let mut message = format!(
+        "The HTML is larger than {}; the rest was cut off and not checked",
+        size::format(limit)
+    );
+    if let Some(announced) = announced {
+        message.push_str(&format!(
+            " (the server announces {})",
+            size::format(announced)
+        ));
+    }
+    Finding::warning(kind::PAGE_TOO_LARGE, message).details(json!({
+        "limit_bytes": limit,
+        "content_length": announced,
+    }))
+}
+
+/// The `Content-Length` of the response. Servers leave it out for chunked
+/// answers, and it is gone for compressed ones: the client removes it when
+/// it unpacks the body, since it counted the packed bytes.
+fn announced_length(response: &Fetched) -> Option<usize> {
+    response
+        .headers
+        .get(CONTENT_LENGTH)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// No text and no media in the body.
@@ -101,6 +143,33 @@ mod tests {
             kinds(Ok(plain(200, Some("application/pdf")))),
             [kind::NOT_HTML]
         );
+    }
+
+    #[test]
+    fn a_page_that_was_cut_off_is_too_large() {
+        let limit = 5 * 1024 * 1024;
+        let mut response = html(200, &page("<p>Der Anfang einer sehr langen Seite</p>"));
+        response.cut_off_at = Some(limit);
+
+        let found = findings(Ok(response.clone()), &CheckSettings::default());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, kind::PAGE_TOO_LARGE);
+        assert_eq!(
+            found[0].message,
+            "The HTML is larger than 5 MB; the rest was cut off and not checked"
+        );
+        assert_eq!(found[0].details["limit_bytes"], limit);
+        assert!(found[0].details["content_length"].is_null());
+
+        // The size the server announces is named, if it announces one.
+        let response = with_header(response, "content-length", "13107200");
+        let found = findings(Ok(response), &CheckSettings::default());
+        assert_eq!(
+            found[0].message,
+            "The HTML is larger than 5 MB; the rest was cut off and not checked \
+             (the server announces 12.5 MB)"
+        );
+        assert_eq!(found[0].details["content_length"], 13_107_200);
     }
 
     #[test]

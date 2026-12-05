@@ -1,6 +1,7 @@
 # nachtwache — Admin Frontend Plan
 
-Status: draft. Related: [plan.md](plan.md), [api.md](api.md).
+Status: implemented in `ui/`; the hosting (§2, §3) is not set up yet.
+Related: [plan.md](plan.md), [api.md](api.md).
 
 ## 1. Purpose
 
@@ -63,10 +64,10 @@ https://nachtwache.example.org/api/…   ──▶ nachtwache container (bearer 
 Only needed if the path routing turns out not to be possible. The CORS headers
 then have to come from **nachtwache**, because the browser checks them on the
 API's responses. Headers set in Apache's `.htaccess` only apply to the files
-Apache serves and don't help here. nachtwache gets a config setting:
+Apache serves and don't help here. nachtwache has a config setting for it
+(`NACHTWACHE_CORS_ORIGINS` in the environment):
 
 ```toml
-[server]
 cors_origins = ["https://admin.example.org"]
 ```
 
@@ -81,19 +82,27 @@ API URL, and the API domain needs HTTPS of its own.
 Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is needed.
 
 ### Sites (`#/sites`)
-- Table: name, origin, state, pages, errors, warnings, last scan.
+- Table: name, origin, state, pages, queued pages, errors, warnings, last scan.
 - Filter by state and "has issues", search by name or origin.
 - "Add site" form: URL (reduced to its origin, shown as a preview), name,
   `expect_noindex`.
 - Uses `GET /sites`, `POST /sites`.
 
+### All issues (`#/issues`)
+- The issue table of the issues tab, across all sites, with a site column.
+- Uses `GET /issues`.
+
 ### Site (`#/sites/{id}`)
-- Header: state, current page, queued pages, next due time, throttling.
+- Header: state, current page, queued and new pages, next due time, throttling,
+  and the number of linked files (PDFs, downloads). Those are not listed as
+  pages; only the list of what was found through one page shows them.
 - Buttons: **Start**, **Stop**, **Rescan** (with a separate, confirmed
   "forget all pages and start over").
 - Site-level issues, if any.
 - Tabs: Pages, Issues, Ignore rules, Settings.
-- Refreshes its header every 10 s while the site is `crawling` or `throttled`.
+- Refreshes its header every 10 s while the site is `discovering`, `crawling`
+  or `throttled`,
+  and once a minute otherwise.
 
 ### Pages tab (`#/sites/{id}/pages`)
 - Tag bar from `GET /sites/{id}/tags` with counts; clicking a tag filters.
@@ -113,7 +122,10 @@ Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is need
 - Filter by severity, kind, open/resolved, and "show ignored".
 - Table: severity, kind, page, message, first seen.
 - **Ignore** per row with a choice: "this kind on this page" or "only this one".
-- Uses `GET /sites/{id}/issues`, `POST …/ignore`.
+  The second is only offered for kinds a page can have several issues of
+  (the link kinds and `custom_pattern`). Site-level issues have no button;
+  they are switched off in the settings.
+- Uses `GET /sites/{id}/issues`, `POST …/ignore`, `GET /kinds` for the filter.
 
 ### Ignore rules tab (`#/sites/{id}/ignore-rules`)
 - Table: kind, path or pattern, note, number of issues it silences, **Delete**.
@@ -121,7 +133,7 @@ Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is need
 - Uses `GET` / `POST` / `DELETE /sites/{id}/ignore-rules`.
 
 ### Settings tab (`#/sites/{id}/settings`)
-- Name, `expect_noindex`, `always_scan` paths, intervals, `max_pages`,
+- Name, `expect_noindex`, `always_scan` paths, the two paces (new pages, rescans), `max_pages`,
   exclude patterns, ignored query parameters, error patterns, disabled checks,
   notification emails.
 - **Delete site**, with confirmation by typing the origin.
@@ -150,17 +162,31 @@ ui/
 
 `list.js` is the counterpart to the API's common list envelope: one component
 renders every table and pages through it with the `links` object, so no view
-has paging code of its own.
+has paging code of its own. Every table also loads the page it shows again
+once a minute, keeping filters and position. It skips that while the browser
+tab is hidden, while details in a row are open, and while a button in it has
+the focus.
 
-`ui/config.example.json` is in the repository; the real `config.json` is not.
-On the Rust side this only adds the CORS layer and the `cors_origins` setting.
+Rules the code keeps:
+- The DOM is built from nodes and text (`h()` in `util.js`). No view writes
+  HTML strings, so nothing a crawled site sends (titles, paths, messages) can
+  become markup.
+- A view is a function that returns a node. `site.js` draws the header and
+  the tabs and puts the tab's or the page's view below.
+- Kinds of issues come from `GET /kinds`, not from a list in the frontend.
+- Actions report through one helper (`run()`): a short message on success,
+  the API's message and field errors on failure.
+
+`ui/config.example.json` is in the repository; the real `config.json` is
+ignored by git.
+On the Rust side the frontend added the CORS layer with `cors_origins`,
+`static_dir` and `GET /kinds`.
 
 ## 6. Local development
 
 nachtwache serves the `ui/` directory itself when a dev-only setting is present:
 
 ```toml
-[server]
 bind = "127.0.0.1:8080"
 static_dir = "ui"           # development only; unset in production
 ```
@@ -177,14 +203,7 @@ static_dir = "ui"           # development only; unset in production
 HTTPS for them comes from ddev's router, which only serves ddev projects. It
 isn't needed for this setup.
 
-## 7. When
-
-After milestone 3 of [plan.md](plan.md#8-milestones) (checkers and issues), as
-its own milestone. Until then the write endpoints are used with curl. The site
-list and the add-site form could come earlier, right after milestone 1, if
-adding sites by hand becomes tedious.
-
-## 8. Open questions
+## 7. Open questions
 
 - **Path routing in mStudio**: to be confirmed that one domain can send `/api`
   to the container and the rest to the static app, and that the `/api` prefix

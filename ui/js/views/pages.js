@@ -1,0 +1,103 @@
+// The pages of a site, filtered by tag.
+
+import { api } from '../api.js';
+import { filterBar, pagedTable } from '../list.js';
+import { badge, debounce, fill, h, select, tag, time } from '../util.js';
+
+export async function pagesTab(site) {
+  let selectedTag = null;
+  /** Tag -> severity, to colour the tags in the table like in the bar. */
+  let severities = {};
+
+  const tagBar = h('div', { class: 'tagbar' });
+  const onlyIssues = h('input', { type: 'checkbox', checked: true, onchange: () => table.reload() });
+  const state = select([['', 'any state'], 'queued', 'fetching', 'retrying', 'done'], {
+    onchange: () => table.reload(),
+  });
+  const search = h('input', {
+    type: 'search',
+    placeholder: 'Path contains…',
+    oninput: debounce(() => table.reload()),
+  });
+
+  async function drawTags() {
+    const tags = await api.all(`/sites/${site.id}/tags`);
+    severities = Object.fromEntries(tags.map((entry) => [entry.tag, entry.severity]));
+    fill(
+      tagBar,
+      tags.map((entry) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            class: `tagbutton ${entry.tag === selectedTag ? 'active' : ''}`,
+            title: entry.tag === selectedTag ? 'Show all tags again' : `Only pages tagged ${entry.tag}`,
+            onclick: () => {
+              selectedTag = entry.tag === selectedTag ? null : entry.tag;
+              table.reload();
+            },
+          },
+          tag(entry.tag, entry.severity),
+          ' ',
+          entry.pages,
+        ),
+      ),
+    );
+  }
+
+  // Before the table, which colours its tags by what the bar knows.
+  await drawTags();
+
+  const table = pagedTable({
+    path: `/sites/${site.id}/pages`,
+    // A chosen tag says which pages to show; the toggle would only get in its way.
+    params: () => ({
+      tag: selectedTag,
+      has_issues: !selectedTag && onlyIssues.checked ? 'true' : '',
+      state: state.value,
+      q: search.value.trim(),
+      sort: selectedTag || !onlyIssues.checked ? 'path' : '-open_errors',
+    }),
+    empty: 'No pages match. Untick "only pages with issues" to see all pages.',
+    // Counts change with every scan: keep the bar in step with the table.
+    onLoad: () => drawTags().catch(() => {}),
+    columns: pageColumns(site, () => severities),
+  });
+
+  return h(
+    'div',
+    null,
+    tagBar,
+    filterBar(search, state, h('label', { class: 'check' }, onlyIssues, ' only pages with issues')),
+    table.el,
+  );
+}
+
+/** The columns of a page table; shared with the list of pages found through a page. */
+export function pageColumns(site, severities = () => ({})) {
+  return [
+    {
+      title: 'Path',
+      cell: (page) => [
+        h('a', { href: `#/sites/${site.id}/pages/${page.id}` }, page.path),
+        page.title && h('div', { class: 'muted small' }, page.title),
+      ],
+    },
+    { title: 'State', cell: (page) => badge(page.state, `state-${page.state}`) },
+    { title: 'Status', class: 'num', cell: (page) => status(page) },
+    {
+      title: 'Tags',
+      cell: (page) => h('span', { class: 'tags' }, page.tags.map((name) => tag(name, severities()[name]))),
+    },
+    { title: 'Last scanned', cell: (page) => time(page.last_scanned_at) },
+  ];
+}
+
+/** The HTTP status of the last scan, or why there was none. */
+export function status(page) {
+  if (page.status == null) {
+    return page.fetch_error ? badge(page.fetch_error, 'error') : h('span', { class: 'muted' }, '–');
+  }
+  const kind = page.status >= 400 ? 'error' : page.status >= 300 ? 'info' : 'ok';
+  return badge(page.status, kind);
+}

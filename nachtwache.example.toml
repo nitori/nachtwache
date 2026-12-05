@@ -13,6 +13,15 @@ api_tokens = ["change-me-to-a-long-random-value"]
 # Directory for runtime data. The database is <var_dir>/nachtwache.sqlite.
 var_dir = "var"
 
+# Development only: serve the admin frontend from this directory, next to the
+# API. Open http://127.0.0.1:8080/ after copying ui/config.example.json to
+# ui/config.json. In production the frontend is hosted separately.
+# static_dir = "ui"
+
+# Only if the admin frontend is on another domain than the API: its origin,
+# so that the browser lets it call the API.
+# cors_origins = ["https://admin.example.org"]
+
 # --- crawler (the values shown are the defaults) ---
 
 # User-Agent of the crawler's requests.
@@ -21,14 +30,18 @@ var_dir = "var"
 # Requests in flight at the same time, across all sites.
 # max_concurrent_requests = 16
 
-# Minimum pause in seconds between two requests to the same IP address.
-# per_ip_min_gap_s = 5
+# Ceiling on the requests per minute to one IP address, across all sites.
+# The pace is set per site; this only bounds the sum when many sites on one
+# server are crawled at the same time. Requests over it wait. 0 = no ceiling.
+# per_ip_max_per_minute = 120
 
 # A request that takes longer than this many seconds counts as failed.
 # request_timeout_s = 30
 
-# HTML bodies are read up to this many bytes; the rest is cut off.
-# max_body_bytes = 5000000
+# HTML is read up to this size; the rest is cut off and the page gets the
+# warning `page_too_large`. Counted on the decompressed body, not on the
+# bytes on the wire. A number of bytes, or K, M, G in steps of 1024.
+# max_body_bytes = "5M"
 
 # Hours until a scanned page is due again.
 # rescan_after_h = 24

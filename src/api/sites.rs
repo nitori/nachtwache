@@ -47,8 +47,15 @@ struct SiteResponse {
 
 #[derive(Debug, Serialize)]
 struct CrawlInfo {
+    /// Pages of the site, without the linked files.
     pages_total: i64,
+    /// Links to files that are not HTML (PDFs, downloads). They are checked
+    /// for being reachable but are not listed as pages.
+    files: i64,
     pages_queued: i64,
+    /// Queued pages that were never scanned. While there are any, the site
+    /// is crawled at its fast pace.
+    pages_new: i64,
     pages_retrying: i64,
     /// Path of the page being fetched right now. Set by the crawler.
     current_page: Option<String>,
@@ -75,6 +82,8 @@ impl SiteResponse {
         now: UnixSeconds,
     ) -> Self {
         let site = &row.site;
+        let settings = site.settings();
+        let (interval_min_s, _) = settings.interval_bounds(row.pages_new > 0);
         Self {
             id: site.id,
             origin: site.origin.clone(),
@@ -82,15 +91,17 @@ impl SiteResponse {
             state: row.state,
             expect_noindex: site.expect_noindex,
             always_scan,
-            settings: site.settings(),
+            settings,
             crawl: CrawlInfo {
-                pages_total: row.pages_total,
+                pages_total: row.pages_total - row.pages_files,
+                files: row.pages_files,
                 pages_queued: row.pages_queued,
+                pages_new: row.pages_new,
                 pages_retrying: row.pages_retrying,
                 current_page,
                 last_scan_at: ApiTime::opt(row.last_scan_at),
                 next_due_at: ApiTime::opt(row.next_due_at.filter(|_| row.state == SiteState::Idle)),
-                interval_s: site.interval_min_s * site.throttle_factor,
+                interval_s: interval_min_s * site.throttle_factor,
                 throttled_until: ApiTime::opt(site.backoff_until.filter(|until| *until > now)),
             },
             issues: IssueCounts {
@@ -132,6 +143,8 @@ struct UpdateSite {
 struct SettingsPatch {
     interval_min_s: Option<i64>,
     interval_max_s: Option<i64>,
+    discover_interval_min_s: Option<i64>,
+    discover_interval_max_s: Option<i64>,
     max_pages: Option<i64>,
     exclude_patterns: Option<Vec<String>>,
     ignore_query_params: Option<Vec<String>>,
@@ -149,6 +162,14 @@ impl SettingsPatch {
         }
         set(&mut settings.interval_min_s, self.interval_min_s);
         set(&mut settings.interval_max_s, self.interval_max_s);
+        set(
+            &mut settings.discover_interval_min_s,
+            self.discover_interval_min_s,
+        );
+        set(
+            &mut settings.discover_interval_max_s,
+            self.discover_interval_max_s,
+        );
         set(&mut settings.max_pages, self.max_pages);
         set(&mut settings.exclude_patterns, self.exclude_patterns);
         set(&mut settings.ignore_query_params, self.ignore_query_params);

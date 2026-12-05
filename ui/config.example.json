@@ -1,0 +1,4 @@
+{
+  "api": "/api/v1",
+  "token": "one of the API tokens of nachtwache, at least 16 characters"
+}

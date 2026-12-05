@@ -12,8 +12,8 @@ use super::pagination::{ListQuery, Paginated};
 use super::sites::require_site;
 use crate::app::AppState;
 use crate::db;
-use crate::db::pages::{PageFilter, PageOverviewRow, PageSort, StatusFilter};
-use crate::issues::Severity;
+use crate::db::pages::{FileFilter, PageFilter, PageOverviewRow, PageSort, StatusFilter};
+use crate::issues::{Severity, kind};
 use crate::page::{PageState, SourceKind};
 use crate::time::ApiTime;
 
@@ -85,9 +85,10 @@ impl PageResponse {
     fn new(row: &PageOverviewRow, fetching: bool) -> Self {
         let page = &row.page;
 
-        // A page without an open error or warning is `ok`; info tags stay next to it.
+        // A scanned page without an open error or warning is `ok`; info tags
+        // stay next to it.
         let mut tags = row.tags.0.clone();
-        if page.open_errors == 0 && page.open_warnings == 0 {
+        if page.is_ok() {
             tags.insert(0, TAG_OK.to_owned());
         }
 
@@ -250,9 +251,11 @@ async fn list(
     require_site(&state, site_id).await?;
 
     let fetching = state.crawler.fetching_page_ids();
+    let tags: Vec<String> = query.all("tag").into_iter().map(str::to_owned).collect();
     let filter = PageFilter {
         has_issues: query.bool("has_issues")?,
-        tags: query.all("tag").into_iter().map(str::to_owned).collect(),
+        files: parse_files(query.one("files"), &tags)?,
+        tags,
         severities: query.parsed_all("severity")?,
         states: query.parsed_all("state")?,
         fetching: fetching.clone(),
@@ -270,6 +273,21 @@ async fn list(
         .map(|row| PageResponse::new(row, fetching.contains(&row.page.id)))
         .collect();
     Ok(Json(query.envelope(items, total)))
+}
+
+/// Linked files (PDFs, downloads) are left out of the list unless asked for:
+/// with `files=true` or `files=only`, or by filtering for their tag.
+fn parse_files(value: Option<&str>, tags: &[String]) -> ApiResult<FileFilter> {
+    match value {
+        None if tags.iter().any(|tag| tag == kind::NOT_HTML) => Ok(FileFilter::Include),
+        None | Some("false") => Ok(FileFilter::Hide),
+        Some("true") => Ok(FileFilter::Include),
+        Some("only") => Ok(FileFilter::Only),
+        Some(_) => Err(ApiError::field(
+            "files",
+            "must be `true`, `false` or `only`",
+        )),
+    }
 }
 
 /// `GET /sites/{site_id}/pages/{page_id}`

@@ -19,6 +19,8 @@ pub struct SiteRow {
 
     pub interval_min_s: i64,
     pub interval_max_s: i64,
+    pub discover_interval_min_s: i64,
+    pub discover_interval_max_s: i64,
     pub max_pages: i64,
     pub exclude_patterns: Json<Vec<String>>,
     pub ignore_query_params: Json<Vec<String>>,
@@ -53,6 +55,8 @@ impl SiteRow {
         SiteSettings {
             interval_min_s: self.interval_min_s,
             interval_max_s: self.interval_max_s,
+            discover_interval_min_s: self.discover_interval_min_s,
+            discover_interval_max_s: self.discover_interval_max_s,
             max_pages: self.max_pages,
             exclude_patterns: self.exclude_patterns.0.clone(),
             ignore_query_params: self.ignore_query_params.0.clone(),
@@ -71,8 +75,13 @@ pub struct SiteOverviewRow {
     #[sqlx(try_from = "String")]
     pub state: SiteState,
     pub pages_total: i64,
+    /// Of `pages_total`: linked files that are not HTML (see `pages::IS_FILE`).
+    pub pages_files: i64,
     pub pages_due: i64,
     pub pages_queued: i64,
+    /// Due pages that were never scanned. While there are any, the site is
+    /// crawled at its fast pace.
+    pub pages_new: i64,
     pub pages_retrying: i64,
     pub last_scan_at: Option<UnixSeconds>,
     pub next_due_at: Option<UnixSeconds>,
@@ -120,17 +129,20 @@ pub async fn insert(
     let result = sqlx::query(
         "INSERT INTO sites (
              origin, name, expect_noindex,
-             interval_min_s, interval_max_s, max_pages,
+             interval_min_s, interval_max_s,
+             discover_interval_min_s, discover_interval_max_s, max_pages,
              exclude_patterns, ignore_query_params, error_patterns,
              disabled_checks, notify_emails,
              created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(origin)
     .bind(values.name)
     .bind(values.expect_noindex)
     .bind(s.interval_min_s)
     .bind(s.interval_max_s)
+    .bind(s.discover_interval_min_s)
+    .bind(s.discover_interval_max_s)
     .bind(s.max_pages)
     .bind(Json(&s.exclude_patterns))
     .bind(Json(&s.ignore_query_params))
@@ -155,7 +167,8 @@ pub async fn update(
     let result = sqlx::query(
         "UPDATE sites SET
              name = ?, expect_noindex = ?,
-             interval_min_s = ?, interval_max_s = ?, max_pages = ?,
+             interval_min_s = ?, interval_max_s = ?,
+             discover_interval_min_s = ?, discover_interval_max_s = ?, max_pages = ?,
              exclude_patterns = ?, ignore_query_params = ?, error_patterns = ?,
              disabled_checks = ?, notify_emails = ?,
              updated_at = ?
@@ -165,6 +178,8 @@ pub async fn update(
     .bind(values.expect_noindex)
     .bind(s.interval_min_s)
     .bind(s.interval_max_s)
+    .bind(s.discover_interval_min_s)
+    .bind(s.discover_interval_max_s)
     .bind(s.max_pages)
     .bind(Json(&s.exclude_patterns))
     .bind(Json(&s.ignore_query_params))

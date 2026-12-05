@@ -1,9 +1,11 @@
 //! Pacing: how fast a site is crawled, how it slows down on faults, when a
-//! failed page is tried again, and the gap between requests to one IP address.
+//! failed page is tried again. All of that is per site. On top there is one
+//! generous ceiling on the requests to one IP address.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -96,42 +98,70 @@ pub fn retry_delay_s(attempt: i64) -> Option<i64> {
         .copied()
 }
 
-/// Keeps requests to one IP address apart, across all sites.
+/// How many seconds' worth of requests may go to an address in one go before
+/// the ceiling spaces them out.
+const IP_BURST_S: u32 = 10;
+
+/// A generous ceiling on the requests to one IP address, across all sites.
+///
+/// Pacing is per site. But many sites share a hoster's server, and a hoster's
+/// protection counts requests from our one address to theirs. The ceiling
+/// bounds that sum for the case that many sites of one server are crawled at
+/// the same time. Requests over it wait their turn; none is dropped.
 #[derive(Debug)]
-pub struct IpGate {
+pub struct IpCeiling {
+    /// The time between two requests at exactly the allowed rate.
     gap: Duration,
-    next_free: Mutex<HashMap<IpAddr, Instant>>,
+    /// How far requests may run ahead of that even rate.
+    burst: Duration,
+    /// Address -> when its next request would be due at the even rate.
+    next: Mutex<HashMap<IpAddr, Instant>>,
+    held_back: AtomicU64,
 }
 
-impl IpGate {
-    pub fn new(gap: Duration) -> Self {
-        Self {
+impl IpCeiling {
+    /// `None` for 0 requests per minute: no ceiling.
+    pub fn new(per_minute: u32) -> Option<Self> {
+        if per_minute == 0 {
+            return None;
+        }
+        let gap = Duration::from_secs(60) / per_minute;
+        Some(Self {
             gap,
-            next_free: Mutex::new(HashMap::new()),
-        }
+            burst: Duration::from_secs(u64::from(IP_BURST_S)),
+            next: Mutex::new(HashMap::new()),
+            held_back: AtomicU64::new(0),
+        })
     }
 
-    /// Waits until a request to `ip` is allowed. Callers queue up in order:
-    /// each reserves the next free slot.
+    /// Waits until a request to `ip` fits under the ceiling.
     pub async fn wait(&self, ip: IpAddr) {
-        if self.gap.is_zero() {
-            return;
+        let now = Instant::now();
+        let at = self.reserve(ip, now);
+        if at > now {
+            self.held_back.fetch_add(1, Ordering::Relaxed);
+            tokio::time::sleep_until(at).await;
         }
-        let slot = self.reserve(ip, Instant::now());
-        tokio::time::sleep_until(slot).await;
     }
 
+    /// The number of requests that had to wait since the last call.
+    pub fn take_held_back(&self) -> u64 {
+        self.held_back.swap(0, Ordering::Relaxed)
+    }
+
+    /// Books the next request to `ip` and says when it may go out. An address
+    /// that was quiet may send a burst; after that its requests are `gap` apart.
     fn reserve(&self, ip: IpAddr, now: Instant) -> Instant {
-        let mut next_free = self
-            .next_free
+        let mut next = self
+            .next
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Forget addresses whose slot is long past, so the map stays small.
-        next_free.retain(|_, free_at| *free_at + self.gap > now);
+        // Forget addresses that are back to quiet, so the map stays small.
+        next.retain(|_, due| *due > now);
 
-        let slot = next_free.get(&ip).copied().map_or(now, |at| at.max(now));
-        next_free.insert(ip, slot + self.gap);
-        slot
+        let due = next.get(&ip).copied().map_or(now, |due| due.max(now));
+        next.insert(ip, due + self.gap);
+        due.checked_sub(self.burst).map_or(now, |at| at.max(now))
     }
 }
 
@@ -251,19 +281,69 @@ mod tests {
     }
 
     #[test]
-    fn ip_gate_hands_out_slots_one_gap_apart() {
-        let gate = IpGate::new(Duration::from_secs(5));
+    fn no_ceiling_for_zero() {
+        assert!(IpCeiling::new(0).is_none());
+        assert!(IpCeiling::new(120).is_some());
+    }
+
+    #[test]
+    fn the_ceiling_lets_a_burst_through_and_then_spaces_requests() {
+        // 60 per minute: one per second, and ten seconds' worth in one go.
+        let ceiling = IpCeiling::new(60).unwrap();
         let ip: IpAddr = "192.0.2.1".parse().unwrap();
         let other: IpAddr = "192.0.2.2".parse().unwrap();
         let now = Instant::now();
+        let s = Duration::from_secs;
 
-        assert_eq!(gate.reserve(ip, now), now);
-        assert_eq!(gate.reserve(ip, now), now + Duration::from_secs(5));
-        assert_eq!(gate.reserve(ip, now), now + Duration::from_secs(10));
+        // The burst, plus the one request that is due anyway.
+        for _ in 0..=10 {
+            assert_eq!(ceiling.reserve(ip, now), now);
+        }
+        // From here on they are a second apart.
+        assert_eq!(ceiling.reserve(ip, now), now + s(1));
+        assert_eq!(ceiling.reserve(ip, now), now + s(2));
+
         // Another address is not held back.
-        assert_eq!(gate.reserve(other, now), now);
-        // After a long pause the next request goes out at once.
-        let later = now + Duration::from_secs(60);
-        assert_eq!(gate.reserve(ip, later), later);
+        assert_eq!(ceiling.reserve(other, now), now);
+
+        // Over a minute it comes to the rate plus the burst, not more.
+        let ceiling = IpCeiling::new(60).unwrap();
+        let within_a_minute = (0..500)
+            .filter(|_| ceiling.reserve(ip, now) < now + s(60))
+            .count();
+        assert_eq!(within_a_minute, 60 + 10);
+    }
+
+    #[test]
+    fn a_quiet_address_gets_its_burst_back() {
+        let ceiling = IpCeiling::new(60).unwrap();
+        let ip: IpAddr = "192.0.2.1".parse().unwrap();
+        let now = Instant::now();
+        for _ in 0..30 {
+            ceiling.reserve(ip, now);
+        }
+        assert!(ceiling.reserve(ip, now) > now);
+
+        // At a steady pace below the ceiling nothing ever waits.
+        let later = now + Duration::from_secs(120);
+        for i in 0..100 {
+            let at = later + Duration::from_secs(2 * i);
+            assert_eq!(ceiling.reserve(ip, at), at);
+        }
+    }
+
+    #[tokio::test]
+    async fn waiting_under_the_ceiling_is_counted() {
+        let ceiling = IpCeiling::new(6000).unwrap(); // 10 ms apart, burst of 1000
+        let ip: IpAddr = "192.0.2.1".parse().unwrap();
+        for _ in 0..1000 {
+            ceiling.wait(ip).await;
+        }
+        assert_eq!(ceiling.take_held_back(), 0);
+        ceiling.wait(ip).await;
+        ceiling.wait(ip).await;
+        ceiling.wait(ip).await;
+        assert!(ceiling.take_held_back() >= 1);
+        assert_eq!(ceiling.take_held_back(), 0, "counting starts over");
     }
 }

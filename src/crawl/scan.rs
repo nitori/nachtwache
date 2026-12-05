@@ -403,6 +403,7 @@ mod tests {
             location: None,
             retry_after_s,
             body: None,
+            cut_off_at: None,
             response_ms: 1,
         })
     }

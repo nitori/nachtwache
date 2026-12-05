@@ -13,6 +13,8 @@ use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::origin::Origin;
+
 const ENV_PREFIX: &str = "NACHTWACHE_";
 const DEFAULT_FILE: &str = "nachtwache.toml";
 const DEFAULT_PORT: u16 = 8080;
@@ -33,15 +35,30 @@ pub struct Config {
     /// Directory for runtime data (the SQLite database).
     pub var_dir: PathBuf,
 
+    /// Origins of browser clients on other domains (the admin frontend, if it
+    /// is not served from the API's own domain). They may call the API from
+    /// a page; everyone else is unaffected. In the environment: comma-separated.
+    #[serde(deserialize_with = "list_or_comma_separated")]
+    pub cors_origins: Vec<String>,
+
+    /// Development only: a directory of static files (the admin frontend in
+    /// `ui/`) that is served next to the API.
+    pub static_dir: Option<PathBuf>,
+
     /// `User-Agent` of the crawler's requests.
     pub user_agent: String,
     /// Requests in flight at the same time, across all sites.
     pub max_concurrent_requests: usize,
-    /// Minimum pause between two requests to the same IP address, in seconds.
-    pub per_ip_min_gap_s: u64,
+    /// Ceiling on the requests per minute to one IP address, across all
+    /// sites. Pacing is per site; this only bounds the sum when many sites
+    /// of one server are crawled at once. 0 switches it off.
+    pub per_ip_max_per_minute: u32,
     /// A request that takes longer than this many seconds counts as failed.
     pub request_timeout_s: u64,
-    /// Bodies are read up to this size; the rest is cut off.
+    /// Bodies are read up to this size; the rest is cut off and the page gets
+    /// a `page_too_large` warning. Counted on the decompressed body, not on
+    /// the bytes on the wire. A number of bytes, or a text like `5M`.
+    #[serde(deserialize_with = "crate::size::deserialize")]
     pub max_body_bytes: usize,
     /// Hours until a scanned page is due again.
     pub rescan_after_h: i64,
@@ -53,11 +70,13 @@ impl Default for Config {
             bind: None,
             api_tokens: Vec::new(),
             var_dir: PathBuf::from("var"),
+            cors_origins: Vec::new(),
+            static_dir: None,
             user_agent: concat!("nachtwache/", env!("CARGO_PKG_VERSION")).to_owned(),
             max_concurrent_requests: 16,
-            per_ip_min_gap_s: 5,
+            per_ip_max_per_minute: 120,
             request_timeout_s: 30,
-            max_body_bytes: 5_000_000,
+            max_body_bytes: 5 * 1024 * 1024,
             rescan_after_h: 24,
         }
     }
@@ -89,6 +108,20 @@ impl Config {
         }
         if self.api_tokens.iter().any(|t| t.len() < 16) {
             bail!("API tokens must be at least 16 characters long");
+        }
+        for origin in &self.cors_origins {
+            // An origin as a browser sends it: scheme, host and port, nothing after.
+            match Origin::parse(origin) {
+                Ok(parsed) if parsed.as_str() == origin => {}
+                _ => bail!(
+                    "cors_origins: `{origin}` is not an origin like https://admin.example.org"
+                ),
+            }
+        }
+        if let Some(dir) = &self.static_dir
+            && !dir.is_dir()
+        {
+            bail!("static_dir: `{}` is not a directory", dir.display());
         }
         if self.max_concurrent_requests == 0 {
             bail!("max_concurrent_requests must be at least 1");
@@ -181,6 +214,49 @@ mod tests {
     fn missing_or_short_tokens_are_rejected() {
         assert!(Config::default().validate().is_err());
         assert!(from_toml(r#"api_tokens = ["short"]"#).validate().is_err());
+    }
+
+    #[test]
+    fn the_body_limit_takes_a_number_or_a_size() {
+        assert_eq!(Config::default().max_body_bytes, 5 * 1024 * 1024);
+        assert_eq!(
+            from_toml("max_body_bytes = 2000000").max_body_bytes,
+            2_000_000
+        );
+        assert_eq!(
+            from_toml(r#"max_body_bytes = "8M""#).max_body_bytes,
+            8 * 1024 * 1024
+        );
+        assert_eq!(
+            from_toml(r#"max_body_bytes = "512k""#).max_body_bytes,
+            512 * 1024
+        );
+        let bad: Result<Config, _> = Figment::from(Serialized::defaults(Config::default()))
+            .merge(Toml::string(r#"max_body_bytes = "large""#))
+            .extract();
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn cors_origins_must_be_plain_origins() {
+        let with = |origins: &str| {
+            from_toml(&format!(
+                "api_tokens = [\"first-token-0123456789\"]\ncors_origins = {origins}"
+            ))
+        };
+        assert!(with(r#"["https://admin.example.org"]"#).validate().is_ok());
+        assert!(
+            with(r#""https://a.example.org,http://localhost:5173""#)
+                .validate()
+                .is_ok()
+        );
+        for bad in [
+            r#"["https://admin.example.org/"]"#,
+            r#"["admin.example.org"]"#,
+            r#"["*"]"#,
+        ] {
+            assert!(with(bad).validate().is_err(), "{bad}");
+        }
     }
 
     #[test]

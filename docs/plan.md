@@ -13,7 +13,7 @@ day, runs each response through a set of checkers, and exposes the results
 | Scale      | ~30–50 sites, up to ~100. Mostly TYPO3 and WordPress.                 |
 | Fetching   | Plain HTTP with `reqwest`. No JavaScript rendering.                   |
 | Deployment | One self-hosted binary: crawler and API in one process, one SQLite file in `var/`. |
-| Pace       | One request per site every 30–60 s. Sites are crawled side by side.   |
+| Pace       | Per site: one request every 1–5 s while it has pages never scanned, every 30–60 s for rescans. Sites are crawled side by side. |
 | Output     | JSON API. Optional email digest.                                      |
 
 Not in scope: uptime monitoring (a separate Uptime Kuma instance does that).
@@ -58,8 +58,10 @@ Something a checker found on a page (or on the site as a whole). An issue has a
 is resolved by the first scan that doesn't.
 
 ### Tag
-The tags of a page are simply the kinds of its open issues. A page with no open
-`error` or `warning` issue has the tag `ok`. `info` issues (e.g. `redirect`)
+The tags of a page are simply the kinds of its open issues. A scanned page with
+no open `error` or `warning` issue has the tag `ok`. A page that was never
+scanned, or that waits for another attempt after a temporary fault, is not
+`ok`: nothing is known about it yet. `info` issues (e.g. `redirect`)
 are tags without being problems. The dashboard filters and groups pages by tag.
 
 ## 3. Crawling
@@ -109,14 +111,27 @@ Scrapped pages and their issues are deleted, not archived.
 There is no daily batch. Every page has a `next_scan_at`, and each site has its
 own worker that repeats:
 
-1. Wait until the site's interval has passed (random 30–60 s by default).
+1. Wait until the site's interval has passed: a random pause between two
+   bounds, see "Two paces" below.
 2. Take the page that is due (`next_scan_at <= now`) with the highest priority.
 3. Fetch it, check it, store the result, set `next_scan_at = now + 24 h`.
 4. If nothing is due, the site is `idle` until the next page becomes due.
 
-A site with 24 pages is therefore done in about 20 minutes and then idle for
-the rest of the day. A new page is due immediately, so a new site is crawled in
-one go.
+A new page is due immediately, so a new site is crawled in one go.
+
+**Two paces.** A site has two pairs of bounds for the pause:
+
+| Pace      | Default | Applies                                                        |
+|-----------|---------|----------------------------------------------------------------|
+| discover  | 1–5 s   | while the site has due pages that were never scanned           |
+| rescan    | 30–60 s | otherwise: the daily rescans of known pages                    |
+
+A new site, a site after "forget all pages", and a new section of a known site
+are therefore worked through quickly (about 1 600 pages in two hours at 2 s per
+answer), while the daily rescans trickle along over the day. Which pace applies
+is derived, not stored: it is the fast one exactly as long as pages that were
+never scanned are waiting. The site's state shows it (`discovering`). A plain
+`rescan` makes known pages due, so it runs at the slow pace.
 
 **Priority** when more pages are due than fit (large sites):
 
@@ -127,11 +142,11 @@ one go.
 4. pages that had issues in the past
 5. everything else, longest-waiting first
 
-At 30–60 s per request a site gets about 1 900 scans a day. A larger site
+At 30–60 s per request a site gets about 1 900 rescans a day. A larger site
 simply rotates through group 5 over several days.
 
-The interval bounds are per-site settings. They may be set to 0; the gap
-between requests to one IP address (below) still applies then. After a restart
+The interval bounds are per-site settings. They may be set to 0; a site is
+then crawled as fast as its server answers, one request after the other. After a restart
 a worker waits out the shortest interval since the site's last request, so
 restarts never cause a burst.
 
@@ -140,10 +155,21 @@ wakes the crawler whenever sites or pages change (create, delete, start, stop,
 rescan), so changes take effect at once. Stopping a site aborts its request in
 flight.
 
-**Across sites**: all site workers run at the same time. Two limits apply:
-a global cap on concurrent requests, and a minimum gap between two requests to
-the same IP address (default 5 s), so that many sites on one server don't add
-up to a burst.
+**Across sites**: all site workers run at the same time. Pacing is per site,
+on purpose: each site sends one request at a time at its own pace and slows
+down by itself on faults (below). Two limits apply across sites:
+
+- a global cap on concurrent requests (`max_concurrent_requests`), and
+- a generous ceiling on the requests to one IP address
+  (`per_ip_max_per_minute`, default 120, 0 = off).
+
+Many of the sites share a reseller's servers, and a hoster's protection counts
+the requests from our one address to theirs, across all sites on it. The
+ceiling bounds that sum for the one case where it gets large: many sites of
+one server being discovered at the same time. It is not a pacing tool. An
+address that was quiet may take ten seconds' worth of requests in one go;
+beyond that they are spaced at the allowed rate. Requests over the ceiling
+wait, none is dropped, and the log's summary line says how many had to.
 
 ### Temporary faults and throttling
 
@@ -170,7 +196,8 @@ Site:
 
 | State       | Meaning                                                        |
 |-------------|----------------------------------------------------------------|
-| `crawling`  | Pages are due and being worked through.                        |
+| `discovering` | Pages that were never scanned are due: the fast pace.        |
+| `crawling`  | Known pages are due and being scanned again: the slow pace.    |
 | `idle`      | Nothing is due. `next_due_at` says when work resumes.          |
 | `throttled` | Crawling at a reduced pace after 429s or server errors.        |
 | `stopped`   | Stopped through the API. Stays stopped until started again.    |
@@ -244,7 +271,8 @@ the scanned page (`related_page_id`).
 | `wp_db_error`        | error    | "Error establishing a database connection", "WordPress database error" (and the German texts) |
 | `custom_pattern`     | error    | a match of the site's `error_patterns` (one issue per pattern)          |
 | `empty_page`         | warning  | 2xx HTML page whose body has no text and no media (images, iframes, form controls, …) |
-| `not_html`           | info     | non-HTML target                                                         |
+| `page_too_large`     | warning  | the HTML is larger than `max_body_bytes` (5 MB); the rest was cut off, so it was neither checked nor searched for links |
+| `not_html`           | info     | non-HTML target (a PDF, an image, a download). Decided by the `Content-Type` of the answer, never by the file ending; the body is not downloaded. Such a file stays a `pages` row, so a link to it can break, but the lists leave it out and the site only counts it (`crawl.files`) |
 
 The text checks (`typo3_*`, `php_error`, `wp_*`, `custom_pattern`) look at every
 HTML answer, whatever its status, so a 500 page that shows an "Oops" carries
@@ -356,6 +384,8 @@ CREATE TABLE sites (
     -- settings
     interval_min_s      INTEGER NOT NULL DEFAULT 30,
     interval_max_s      INTEGER NOT NULL DEFAULT 60,
+    discover_interval_min_s INTEGER NOT NULL DEFAULT 1,  -- the pace while pages
+    discover_interval_max_s INTEGER NOT NULL DEFAULT 5,  -- were never scanned
     max_pages           INTEGER NOT NULL DEFAULT 5000,
     exclude_patterns    TEXT NOT NULL DEFAULT '[]', -- JSON array of regexes on path+query
     ignore_query_params TEXT NOT NULL DEFAULT '[]', -- JSON array, e.g. ["utm_*","fbclid"]
@@ -463,7 +493,7 @@ Notes:
   site whenever an ignore rule is created or deleted. `open_errors` and
   `open_warnings` don't count ignored issues.
 - **States** are computed: site `stopped` → `stopped`; `throttle_factor > 1` or
-  `backoff_until` in the future → `throttled`; any due page → `crawling`;
+  `backoff_until` in the future → `throttled`; a due page that was never scanned → `discovering`; any due page → `crawling`;
   otherwise `idle`. Page `attempt > 0` → `retrying`; `next_scan_at <= now` →
   `queued`; otherwise `done`. `fetching` comes from the worker's memory.
 - **Resolved issues** are kept for 90 days (configurable) and then pruned.
@@ -494,21 +524,21 @@ Implemented so far (see `nachtwache.example.toml`):
 bind = "127.0.0.1:8080"     # default: 0.0.0.0:$PORT if PORT is set, else 127.0.0.1:8080
 api_tokens = ["…"]          # at least one, each at least 16 characters
 var_dir = "var"             # the database is <var_dir>/nachtwache.sqlite
+cors_origins = []           # origin of the admin frontend, if it is on another domain
+static_dir = "ui"           # development only: serve the admin frontend; unset by default
 
 user_agent = "nachtwache/0.1.0"
 max_concurrent_requests = 16    # across all sites
-per_ip_min_gap_s = 5            # pause between two requests to one IP address
+per_ip_max_per_minute = 120     # ceiling on requests to one IP address; 0 = off
 request_timeout_s = 30
-max_body_bytes = 5_000_000      # larger bodies are cut off
+max_body_bytes = "5M"           # of the decompressed HTML; the rest is cut off
+                                # (`page_too_large`). Bytes, or K/M/G in steps of 1024
 rescan_after_h = 24
 ```
 
 Planned, added as the features that need them are built:
 
 ```toml
-cors_origins = []           # origin of the admin frontend, if it is on another domain
-static_dir = "ui"           # development only: serve the admin frontend
-
 resolved_issue_retention_days = 90
 
 smtp_host = "smtp.example.org"   # no host = no emails
@@ -546,6 +576,7 @@ nachtwache/
 │   ├── site.rs                 # SiteState, SiteSettings and their validation
 │   ├── page.rs                 # PageState, SourceKind
 │   ├── time.rs                 # unix seconds in the database, RFC 3339 in the API
+│   ├── size.rs                 # sizes as people write them: "5M"
 │   │
 │   ├── api/
 │   │   ├── mod.rs              # router
@@ -564,7 +595,7 @@ nachtwache/
 │   │   │                       # CrawlerHandle: how the API wakes it and sees what it fetches
 │   │   ├── worker.rs           # the per-site loop: wait for the pace, scan the next due page
 │   │   ├── scan.rs             # one page: fetch, final answer or temporary fault, store
-│   │   ├── throttle.rs         # site pace and slow-down, retry delays, per-IP gate
+│   │   ├── throttle.rs         # site pace and slow-down, retry delays
 │   │   ├── fetch.rs            # reqwest wrapper (no auto-redirect, body limit, request slots)
 │   │   ├── links.rs            # link extraction and URL normalization
 │   │   ├── scrap.rs            # removing pages whose source link is gone

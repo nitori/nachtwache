@@ -16,11 +16,12 @@ use crate::db;
 use crate::db::issues::{
     IgnoredFilter, IssueFilter, IssueOverviewRow, IssueSort, LevelFilter, StateFilter,
 };
-use crate::issues::Severity;
+use crate::issues::{Severity, kind};
 use crate::time::{self, ApiTime, UnixSeconds};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/kinds", get(kinds))
         .route("/issues", get(list_all))
         .route("/sites/{site_id}/issues", get(list_of_site))
 }
@@ -171,6 +172,35 @@ async fn list(
 }
 
 // --- handlers -------------------------------------------------------------
+
+/// A kind of issue and what it can be about.
+#[derive(Debug, Serialize)]
+struct KindResponse {
+    kind: &'static str,
+    /// `page`: found on pages, can be ignored by rule. `site`: about the site
+    /// as a whole.
+    scope: &'static str,
+}
+
+/// `GET /kinds`: every kind of issue there is, for forms and filters.
+async fn kinds(query: ListQuery) -> Json<Paginated<KindResponse>> {
+    let all = kind::PAGE_KINDS
+        .into_iter()
+        .map(|kind| KindResponse {
+            kind,
+            scope: "page",
+        })
+        .chain(kind::SITE_KINDS.into_iter().map(|kind| KindResponse {
+            kind,
+            scope: "site",
+        }));
+    let total = (kind::PAGE_KINDS.len() + kind::SITE_KINDS.len()) as i64;
+    let items = all
+        .skip(usize::try_from(query.offset).unwrap_or(usize::MAX))
+        .take(usize::try_from(query.limit).unwrap_or(0))
+        .collect();
+    Json(query.envelope(items, total))
+}
 
 /// `GET /issues`: the issues of all sites.
 async fn list_all(

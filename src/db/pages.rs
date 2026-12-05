@@ -44,6 +44,44 @@ pub struct PageRow {
     pub had_issues: bool,
 }
 
+/// SQL, on a `pages` row called `p`: the page turned out to be a file (a PDF,
+/// an image, a download). It answered 2xx with something that is not HTML and
+/// has no open error or warning. Files are kept, because a link to one can
+/// break, but the lists leave them out. The same rule is in the
+/// `site_overview` view (`pages_files`).
+pub const IS_FILE: &str = "(COALESCE(p.status, 0) BETWEEN 200 AND 299
+                            AND lower(COALESCE(p.content_type, '')) NOT LIKE 'text/html%'
+                            AND lower(COALESCE(p.content_type, '')) NOT LIKE 'application/xhtml+xml%'
+                            AND p.open_errors = 0 AND p.open_warnings = 0)";
+
+/// Whether the page list shows files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FileFilter {
+    /// Pages only: the default.
+    #[default]
+    Hide,
+    /// Pages and files.
+    Include,
+    /// Files only.
+    Only,
+}
+
+/// SQL for [`PageRow::is_ok`], on a `pages` row called `p`.
+pub const IS_OK: &str = "(p.last_scanned_at IS NOT NULL AND p.attempt = 0
+                          AND p.open_errors = 0 AND p.open_warnings = 0)";
+
+impl PageRow {
+    /// Whether the page carries the tag `ok`: its last scan gave a result and
+    /// left no open error or warning. A page that was never scanned, or that
+    /// waits for another attempt after a fault, is not known to be fine.
+    pub fn is_ok(&self) -> bool {
+        self.last_scanned_at.is_some()
+            && self.attempt == 0
+            && self.open_errors == 0
+            && self.open_warnings == 0
+    }
+}
+
 /// A row of `page_overview`: the page with its source, tags and derived state.
 #[derive(Debug, Clone, FromRow)]
 pub struct PageOverviewRow {
@@ -132,6 +170,7 @@ pub struct PageFilter {
     pub status: Option<StatusFilter>,
     pub in_sitemap: Option<bool>,
     pub source_page_id: Option<i64>,
+    pub files: FileFilter,
     /// Substring of the path.
     pub search: Option<String>,
     pub sort: PageSort,
@@ -265,6 +304,19 @@ pub async fn next_due(
     .bind(site_id)
     .bind(now)
     .fetch_optional(pool)
+    .await
+}
+
+/// Whether the site has due pages that were never scanned: it is discovering
+/// and crawled at its fast pace. The same rule as `pages_new` in `site_overview`.
+pub async fn has_new(pool: &SqlitePool, site_id: i64, now: UnixSeconds) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pages
+                         WHERE site_id = ? AND next_scan_at <= ? AND last_scanned_at IS NULL)",
+    )
+    .bind(site_id)
+    .bind(now)
+    .fetch_one(pool)
     .await
 }
 
@@ -552,6 +604,16 @@ fn push_filter(query: &mut QueryBuilder<Sqlite>, site_id: i64, filter: &PageFilt
 
     query.push(" WHERE p.site_id = ").push_bind(site_id);
 
+    match filter.files {
+        FileFilter::Hide => {
+            query.push(" AND NOT ").push(IS_FILE);
+        }
+        FileFilter::Only => {
+            query.push(" AND ").push(IS_FILE);
+        }
+        FileFilter::Include => {}
+    }
+
     match filter.has_issues {
         Some(true) => {
             query.push(" AND (p.open_errors > 0 OR p.open_warnings > 0)");
@@ -565,7 +627,7 @@ fn push_filter(query: &mut QueryBuilder<Sqlite>, site_id: i64, filter: &PageFilt
     if !filter.tags.is_empty() {
         query.push(" AND (0");
         if filter.tags.iter().any(|tag| tag == "ok") {
-            query.push(" OR (p.open_errors = 0 AND p.open_warnings = 0)");
+            query.push(" OR ").push(IS_OK);
         }
         let kinds: Vec<&str> = filter
             .tags

@@ -72,18 +72,19 @@ pub async fn run(ctx: ScanContext, handle: CrawlerHandle, site_id: i64, wake: Ar
         // After a restart the stored time of the last request applies, with
         // the shortest pause, so a restart never causes a burst.
         let last = last_request_at.or(site.last_request_at);
-        let pause = *pause_s.get_or_insert_with(|| match last_request_at {
-            Some(_) => throttle::next_interval_s(
-                site.interval_min_s,
-                site.interval_max_s,
-                site.throttle_factor,
-            ),
-            None => throttle::next_interval_s(
-                site.interval_min_s,
-                site.interval_min_s,
-                site.throttle_factor,
-            ),
-        });
+        let pause = match pause_s {
+            Some(pause) => pause,
+            None => {
+                // Fast while pages that were never scanned are waiting, slow
+                // for the rescans of known pages.
+                let discovering = db::pages::has_new(&ctx.db, site_id, now)
+                    .await
+                    .unwrap_or(false);
+                let (min, max) = site.settings().interval_bounds(discovering);
+                let max = if last_request_at.is_some() { max } else { min };
+                *pause_s.insert(throttle::next_interval_s(min, max, site.throttle_factor))
+            }
+        };
         let allowed_at = last
             .map_or(now, |at| at + pause)
             .max(site.backoff_until.unwrap_or(now));
@@ -95,6 +96,7 @@ pub async fn run(ctx: ScanContext, handle: CrawlerHandle, site_id: i64, wake: Ar
         match scan_next(&ctx, &handle, site_id).await {
             Ok(Some((page, outcome))) => {
                 tracing::debug!(site_id, path = %page.path, ?outcome, "scanned");
+                handle.count(site_id, &outcome);
                 last_request_at = Some(time::now());
                 pause_s = None;
             }

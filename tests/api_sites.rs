@@ -100,7 +100,12 @@ async fn a_new_site_is_due_for_crawling() {
         .post("/api/v1/sites", json!({ "url": "example.org" }))
         .await;
 
-    assert_eq!(site["state"], "crawling");
+    // Its one page was never scanned: the fast pace applies.
+    assert_eq!(site["state"], "discovering");
+    assert_eq!(site["crawl"]["pages_new"], 1);
+    assert_eq!(site["crawl"]["interval_s"], 1);
+    assert_eq!(site["settings"]["discover_interval_min_s"], 1);
+    assert_eq!(site["settings"]["discover_interval_max_s"], 5);
     assert_eq!(site["crawl"]["pages_total"], 1);
     assert_eq!(site["crawl"]["pages_queued"], 1);
     assert_eq!(site["crawl"]["pages_retrying"], 0);
@@ -362,7 +367,7 @@ async fn stop_and_start() {
 
     let (status, site) = app.post_empty(&format!("{base}/start")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(site["state"], "crawling");
+    assert_eq!(site["state"], "discovering");
 
     for action in ["start", "stop", "rescan"] {
         let (status, _) = app
@@ -404,8 +409,10 @@ async fn rescan_makes_everything_due_and_resets_throttling() {
 
     let (status, site) = app.post_empty(&format!("{base}/rescan")).await;
     assert_eq!(status, StatusCode::OK, "{site}");
+    // A rescan of known pages goes at the slow pace.
     assert_eq!(site["state"], "crawling");
     assert_eq!(site["crawl"]["pages_queued"], 1);
+    assert_eq!(site["crawl"]["pages_new"], 0);
     assert_eq!(site["crawl"]["interval_s"], 30);
     assert!(site["crawl"]["throttled_until"].is_null());
     // The page is kept, with its history.
@@ -426,7 +433,9 @@ async fn a_slowed_down_site_is_throttled() {
 
     let site = state_of(&app, id).await;
     assert_eq!(site["state"], "throttled");
-    assert_eq!(site["crawl"]["interval_s"], 60);
+    // The slow-down stretches whichever pace applies: here the fast one of a
+    // site that was never scanned, 1 s doubled.
+    assert_eq!(site["crawl"]["interval_s"], 2);
     assert!(site["crawl"]["throttled_until"].is_string());
 }
 

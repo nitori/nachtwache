@@ -3,18 +3,19 @@
 A self-hosted crawler that watches websites (mostly TYPO3 and WordPress) for
 problems and serves the results through a JSON API.
 
-It crawls each site from front to end, re-scans every page about once a day at
-one request per site every 30–60 s, and runs each response through a set of
+It crawls each site from front to end (new pages at one request every 1–5 s),
+re-scans every page about once a day at one request per site every 30–60 s,
+and runs each response through a set of
 checkers: HTTP errors, `noindex`, TYPO3 "Oops, an error occurred!", `t3://`
 links, PHP and WordPress error output, broken links, and more.
 
-**Status:** milestones 1 to 4 of 6 are implemented (`docs/plan.md` §8):
+**Status:** milestones 1 to 5 of 6 are implemented (`docs/plan.md` §8):
 config, database schema, API foundation (auth, errors, pagination), site
 endpoints, the crawl loop (fetching, link discovery, sources and scrapping,
 scheduling, retries and throttling) with the page endpoints, the checkers
-with issues, tags and ignore rules, and robots.txt, sitemaps and site-level
-issues. The backend is complete except for email. Not yet: the admin
-frontend, the email digest and pruning of resolved issues, the container image.
+with issues, tags and ignore rules, robots.txt, sitemaps and site-level
+issues, and the admin frontend in `ui/`. Not yet: the email digest and
+pruning of resolved issues, the container image.
 The design lives in `docs/` and should be read before writing code.
 
 ## Docs
@@ -90,3 +91,7 @@ Rust (edition 2024), `tokio`, `axum`, `reqwest` (rustls), `sqlx` with SQLite,
   scans one page without pacing; crawl tests call it directly against the local
   test website in `tests/common/fixture_site.rs`, so they need no waiting.
 - After a handler changes sites or pages, it calls `state.crawler.wake()`.
+- `ui/` is plain HTML, CSS and ES modules without a build step. It builds the
+  DOM with `h()` from `ui/js/util.js` and never from HTML strings, shows every
+  list with `pagedTable` from `ui/js/list.js`, and only uses the public API.
+  To try it: `static_dir = "ui"` and a `ui/config.json` (see `docs/frontend.md` §6).

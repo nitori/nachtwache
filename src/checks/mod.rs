@@ -150,6 +150,7 @@ pub(crate) mod testing {
             location: None,
             retry_after_s: None,
             body: Some(body.to_owned()),
+            cut_off_at: None,
             response_ms: 1,
         }
     }

@@ -147,6 +147,53 @@ async fn files_are_recorded_but_not_parsed() {
     assert!(pdf["title"].is_null());
 }
 
+#[tokio::test]
+async fn files_are_counted_but_not_listed_as_pages() {
+    let crawl = Crawl::new().await;
+    crawl
+        .web
+        .page("/", "Start", &["/preisliste.pdf", "/alt.pdf", "/kontakt/"]);
+    crawl.web.page("/kontakt/", "Kontakt", &[]);
+    crawl
+        .web
+        .set("/preisliste.pdf", Reply::file("application/pdf", "%PDF"));
+    // A file ending says nothing: this one is a page.
+    crawl.web.page("/alt.pdf", "Doch eine Seite", &[]);
+    crawl.run().await;
+
+    assert_eq!(crawl.list_paths("").await, ["/", "/alt.pdf", "/kontakt/"]);
+    assert_eq!(
+        crawl.list_paths("files=true").await,
+        ["/", "/alt.pdf", "/kontakt/", "/preisliste.pdf"]
+    );
+    assert_eq!(crawl.list_paths("files=only").await, ["/preisliste.pdf"]);
+    assert_eq!(crawl.list_paths("tag=not_html").await, ["/preisliste.pdf"]);
+    assert_eq!(crawl.list_paths("tag=ok").await.len(), 3);
+
+    let site = crawl.site().await;
+    assert_eq!(site["crawl"]["pages_total"], 3);
+    assert_eq!(site["crawl"]["files"], 1);
+    let tags = crawl.items("/tags").await;
+    assert_eq!(tags[0]["tag"], "ok");
+    assert_eq!(tags[0]["pages"], 3);
+
+    let (status, _) = crawl.app.get(&crawl.url("/pages?files=maybe")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // A file that is gone is a broken link on the page that links to it, and
+    // shows up as a page with a problem.
+    crawl.web.remove("/preisliste.pdf");
+    crawl.rerun().await;
+    assert_eq!(
+        crawl.list_paths("has_issues=true").await,
+        ["/", "/preisliste.pdf"]
+    );
+    assert_eq!(crawl.tags("/").await, ["broken_link"]);
+    let site = crawl.site().await;
+    assert_eq!(site["crawl"]["pages_total"], 4);
+    assert_eq!(site["crawl"]["files"], 0);
+}
+
 // --- sources and scrapping ------------------------------------------------
 
 #[tokio::test]
@@ -322,11 +369,19 @@ async fn a_server_error_is_retried_before_it_counts() {
     assert_eq!(crawl.list_paths("state=retrying").await, ["/wackelig/"]);
     assert_eq!(crawl.site().await["crawl"]["pages_retrying"], 1);
 
+    // Nothing is known about the page yet, so it is not `ok` either.
+    assert_eq!(page["tags"], json!([]));
+    assert_eq!(crawl.list_paths("tag=ok").await, ["/"]);
+    let tags = crawl.items("/tags").await;
+    assert_eq!(tags[0]["tag"], "ok");
+    assert_eq!(tags[0]["pages"], 1);
+
     // The page recovers before the retries are used up.
     crawl.web.page("/wackelig/", "Wieder da", &[]);
     crawl.next_day().await;
     crawl.run().await;
     let page = crawl.pages().await["/wackelig/"].clone();
+    assert_eq!(page["tags"], json!(["ok"]));
     assert_eq!(page["state"], "done");
     assert_eq!(page["status"], 200);
     assert_eq!(page["title"], "Wieder da");
@@ -537,6 +592,70 @@ async fn pages_of_another_site_are_not_reachable_through_this_one() {
         .get(&format!("/api/v1/sites/{other}/pages/{page_id}"))
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_site_is_discovering_while_it_has_pages_never_scanned() {
+    let crawl = Crawl::new().await;
+    crawl.web.page("/", "Start", &["/a/", "/b/"]);
+    crawl.web.page("/a/", "A", &[]);
+    crawl.web.page("/b/", "B", &[]);
+
+    let site = crawl.site().await;
+    assert_eq!(site["state"], "discovering");
+    assert_eq!(site["crawl"]["pages_new"], 1);
+
+    // The front page is scanned; what it links to is new.
+    crawl.scan_one().await;
+    let site = crawl.site().await;
+    assert_eq!(site["state"], "discovering");
+    assert_eq!(site["crawl"]["pages_new"], 2);
+    assert_eq!(site["crawl"]["pages_queued"], 2);
+
+    crawl.run().await;
+    let site = crawl.site().await;
+    assert_eq!(site["state"], "idle");
+    assert_eq!(site["crawl"]["pages_new"], 0);
+
+    // The daily rescan of known pages is plain crawling, as is a rescan.
+    crawl.next_day().await;
+    let site = crawl.site().await;
+    assert_eq!(site["state"], "crawling");
+    assert_eq!(site["crawl"]["pages_new"], 0);
+    assert_eq!(site["crawl"]["pages_queued"], 3);
+    crawl.run().await;
+    let (_, site) = crawl.app.post_empty(&crawl.url("/rescan")).await;
+    assert_eq!(site["state"], "crawling");
+
+    // A new page on a known site brings the fast pace back for it.
+    crawl.web.page("/a/", "A", &["/neu/"]);
+    crawl.web.page("/neu/", "Neu", &[]);
+    crawl.scan_one().await; // "/"
+    crawl.scan_one().await; // "/a/"
+    let site = crawl.site().await;
+    assert_eq!(site["state"], "discovering");
+    assert_eq!(site["crawl"]["pages_new"], 1);
+    crawl.run().await;
+
+    // Forgetting all pages starts the discovery over.
+    let (_, site) = crawl
+        .app
+        .post(&crawl.url("/rescan"), json!({ "forget_pages": true }))
+        .await;
+    assert_eq!(site["state"], "discovering");
+    assert_eq!(site["crawl"]["pages_new"], 1);
+}
+
+#[tokio::test]
+async fn a_first_scan_that_waits_for_a_retry_does_not_keep_the_site_discovering() {
+    let crawl = Crawl::new().await;
+    crawl.web.set("/", Reply::status(503));
+
+    crawl.run().await;
+    let site = crawl.site().await;
+    assert_eq!(site["crawl"]["pages_retrying"], 1);
+    assert_eq!(site["crawl"]["pages_new"], 0);
+    assert_eq!(site["state"], "idle");
 }
 
 // --- the running crawler --------------------------------------------------

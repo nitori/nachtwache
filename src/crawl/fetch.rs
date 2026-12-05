@@ -12,7 +12,7 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use url::Url;
 
-use super::throttle::IpGate;
+use super::throttle::IpCeiling;
 use crate::config::Config;
 
 /// The response to one request.
@@ -28,6 +28,8 @@ pub struct Fetched {
     pub retry_after_s: Option<i64>,
     /// The decoded body. Only read for HTML; `None` for everything else.
     pub body: Option<String>,
+    /// The size limit in bytes, if the body was larger and the rest was cut off.
+    pub cut_off_at: Option<usize>,
     pub response_ms: i64,
 }
 
@@ -68,7 +70,7 @@ impl FetchError {
 pub struct Fetcher {
     client: reqwest::Client,
     max_body_bytes: usize,
-    ip_gate: IpGate,
+    ip_ceiling: Option<IpCeiling>,
     permits: Semaphore,
 }
 
@@ -84,21 +86,38 @@ impl Fetcher {
         Ok(Self {
             client,
             max_body_bytes: config.max_body_bytes,
-            ip_gate: IpGate::new(Duration::from_secs(config.per_ip_min_gap_s)),
+            ip_ceiling: IpCeiling::new(config.per_ip_max_per_minute),
             permits: Semaphore::new(config.max_concurrent_requests),
         })
     }
 
-    /// Requests `url` once. Waits for a free request slot and for the gap to
-    /// the previous request to the same IP address first.
-    pub async fn fetch(&self, url: &Url) -> Result<Fetched, FetchError> {
+    /// Requests that had to wait for the ceiling per IP address since the
+    /// last call.
+    pub fn take_held_back(&self) -> u64 {
+        self.ip_ceiling
+            .as_ref()
+            .map_or(0, IpCeiling::take_held_back)
+    }
+
+    /// Looks the host up and waits until a request to its address fits under
+    /// the ceiling per IP address.
+    async fn admit(&self, url: &Url) -> Result<(), FetchError> {
         let ip = resolve(url).await?;
+        if let Some(ceiling) = &self.ip_ceiling {
+            ceiling.wait(ip).await;
+        }
+        Ok(())
+    }
+
+    /// Requests `url` once. Waits for the ceiling per IP address and for a
+    /// free request slot first.
+    pub async fn fetch(&self, url: &Url) -> Result<Fetched, FetchError> {
+        self.admit(url).await?;
         let _permit = self
             .permits
             .acquire()
             .await
             .map_err(|_| FetchError::Other)?;
-        self.ip_gate.wait(ip).await;
 
         let started = Instant::now();
         let mut response = self
@@ -110,8 +129,10 @@ impl Fetcher {
 
         let headers = response.headers().clone();
         let content_type = header_text(&headers, CONTENT_TYPE.as_str());
+        let mut cut_off_at = None;
         let body = if content_type.as_deref().is_some_and(is_html) {
-            let bytes = read_limited(&mut response, self.max_body_bytes).await?;
+            let (bytes, cut_off) = read_limited(&mut response, self.max_body_bytes).await?;
+            cut_off_at = cut_off.then_some(self.max_body_bytes);
             Some(decode(&bytes, content_type.as_deref()))
         } else {
             // Not parsed, so not downloaded: dropping the response ends it.
@@ -127,6 +148,7 @@ impl Fetcher {
             content_type,
             headers,
             body,
+            cut_off_at,
             response_ms: i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
         })
     }
@@ -135,13 +157,12 @@ impl Fetcher {
     /// with the same pacing as [`Fetcher::fetch`]. The body of a 2xx answer is
     /// read whatever its type, up to `max_bytes`.
     pub async fn fetch_file(&self, url: &Url, max_bytes: usize) -> Result<FetchedFile, FetchError> {
-        let ip = resolve(url).await?;
+        self.admit(url).await?;
         let _permit = self
             .permits
             .acquire()
             .await
             .map_err(|_| FetchError::Other)?;
-        self.ip_gate.wait(ip).await;
 
         let mut response = self
             .client
@@ -151,7 +172,7 @@ impl Fetcher {
             .map_err(classify)?;
         let status = response.status().as_u16();
         let body = if response.status().is_success() {
-            read_limited(&mut response, max_bytes).await?
+            read_limited(&mut response, max_bytes).await?.0
         } else {
             Vec::new()
         };
@@ -167,12 +188,14 @@ pub struct FetchedFile {
     pub body: Vec<u8>,
 }
 
-/// Reads the body up to the size limit and cuts off the rest.
+/// Reads the body up to the size limit and cuts off the rest. Returns the
+/// bytes and whether anything was cut off. The limit counts decompressed bytes.
 async fn read_limited(
     response: &mut reqwest::Response,
     max_bytes: usize,
-) -> Result<Vec<u8>, FetchError> {
+) -> Result<(Vec<u8>, bool), FetchError> {
     let mut bytes = Vec::new();
+    let mut cut_off = false;
     while let Some(chunk) = response.chunk().await.map_err(|err| {
         if err.is_timeout() {
             FetchError::Timeout
@@ -181,16 +204,19 @@ async fn read_limited(
         }
     })? {
         let room = max_bytes.saturating_sub(bytes.len());
-        if chunk.len() >= room {
+        if chunk.len() > room {
             bytes.extend_from_slice(&chunk[..room]);
+            cut_off = true;
             break;
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(bytes)
+    Ok((bytes, cut_off))
 }
 
-/// Resolves the host of a URL to the address the per-IP gap is keyed on.
+/// Looks the host up before the request: for the address the ceiling per IP
+/// is counted on, and so that a name that does not resolve is told apart from
+/// a server that does not answer.
 async fn resolve(url: &Url) -> Result<IpAddr, FetchError> {
     let host = url.host_str().ok_or(FetchError::Other)?;
     let port = url.port_or_known_default().ok_or(FetchError::Other)?;

@@ -4,9 +4,13 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use common::crawl::Crawl;
 use common::fixture_site::Reply;
+use nachtwache::config::Config;
+use nachtwache::crawl::fetch::Fetcher;
 use serde_json::{Value, json};
 
 const NOINDEX: &str = r#"<meta name="robots" content="noindex,follow">"#;
@@ -723,4 +727,54 @@ async fn rules_survive_a_page_being_scrapped_and_found_again() {
     crawl.rerun().await;
     assert!(crawl.items("/issues").await.is_empty());
     assert_eq!(crawl.items("/issues?ignored=true").await.len(), 1);
+}
+
+#[tokio::test]
+async fn html_over_the_size_limit_is_cut_off_and_reported() {
+    const LIMIT: usize = 4096;
+    let mut crawl = Crawl::new().await;
+    crawl.ctx.fetcher = Arc::new(
+        Fetcher::new(&Config {
+            max_body_bytes: LIMIT,
+            ..(*crawl.app.state.config).clone()
+        })
+        .unwrap(),
+    );
+
+    // One link before the limit, one behind it.
+    let filler = "<p>Lorem ipsum dolor sit amet</p>".repeat(400);
+    let content = format!(r#"<a href="/vorne/">vorne</a>{filler}<a href="/hinten/">hinten</a>"#);
+    assert!(content.len() > LIMIT * 2);
+    crawl.web.html("/", "Riesig", "", &content);
+    crawl.web.page("/vorne/", "Vorne", &[]);
+    crawl.web.page("/hinten/", "Hinten", &[]);
+    crawl.run().await;
+
+    assert_eq!(crawl.tags("/").await, ["page_too_large"]);
+    assert_eq!(
+        crawl.paths().await,
+        ["/", "/vorne/"],
+        "what is behind the limit is not seen"
+    );
+
+    let issues = crawl.items("/issues").await;
+    assert_eq!(summary(&issues), ["/ page_too_large"]);
+    let issue = &issues[0];
+    assert_eq!(issue["severity"], "warning");
+    assert_eq!(issue["details"]["limit_bytes"], LIMIT);
+    // The test server names the full size, as most servers do for plain answers.
+    let announced = issue["details"]["content_length"].as_u64().unwrap() as usize;
+    assert!(announced > content.len());
+    let message = issue["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("The HTML is larger than 4 KB; the rest was cut off"),
+        "{message}"
+    );
+    assert!(message.contains("the server announces"), "{message}");
+
+    // A page of normal size resolves it.
+    crawl.web.page("/", "Start", &["/vorne/", "/hinten/"]);
+    crawl.rerun().await;
+    assert_eq!(crawl.tags("/").await, ["ok"]);
+    assert_eq!(crawl.paths().await, ["/", "/hinten/", "/vorne/"]);
 }

@@ -1,0 +1,489 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f5f6f8;
+  --card: #ffffff;
+  --text: #1c2128;
+  --muted: #68717d;
+  --line: #d9dde3;
+  --accent: #2456c9;
+  --error: #c62828;
+  --warning: #b26a00;
+  --info: #2a6f97;
+  --ok: #2e7d32;
+  --error-bg: #fde7e7;
+  --warning-bg: #fff1d6;
+  --info-bg: #e1f0f8;
+  --ok-bg: #e3f3e4;
+  --tag-bg: #e9ebef;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15181d;
+    --card: #1e2229;
+    --text: #e3e6ea;
+    --muted: #98a1ad;
+    --line: #343a44;
+    --accent: #7da2f5;
+    --error: #ff8a80;
+    --warning: #ffc266;
+    --info: #8ccbf0;
+    --ok: #8fd694;
+    --error-bg: #4a1f1f;
+    --warning-bg: #45330f;
+    --info-bg: #17384a;
+    --ok-bg: #1d3a20;
+    --tag-bg: #2c323b;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+code,
+pre {
+  font: 13px/1.4 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+
+code {
+  overflow-wrap: anywhere;
+}
+
+pre {
+  margin: 0.4rem 0 0;
+  padding: 0.5rem;
+  background: var(--bg);
+  border-radius: 4px;
+  overflow-x: auto;
+  max-width: 40rem;
+}
+
+h1 {
+  font-size: 1.4rem;
+  margin: 0 0 0.3rem;
+}
+
+h2 {
+  font-size: 1.1rem;
+  margin: 0 0 0.6rem;
+}
+
+h3 {
+  font-size: 1rem;
+  margin: 1.4rem 0 0.5rem;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 0.85em;
+}
+
+/* --- frame ------------------------------------------------------------- */
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 0.6rem 1.2rem;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+
+.top .brand {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.top nav {
+  display: flex;
+  gap: 1rem;
+}
+
+main {
+  max-width: 1300px;
+  margin: 0 auto;
+  padding: 1.2rem;
+}
+
+.crumbs {
+  margin: 0 0 0.6rem;
+  color: var(--muted);
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 1rem;
+  margin: 0 0 1rem;
+}
+
+.list + .card,
+.table-wrap + .card {
+  margin-top: 1.5rem;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.8rem 1.2rem;
+  margin: 1rem 0 0;
+}
+
+.facts dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+ul.plain {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+ul.plain li {
+  padding: 0.25rem 0;
+}
+
+/* --- tabs -------------------------------------------------------------- */
+
+.tabs {
+  display: flex;
+  gap: 0.2rem;
+  border-bottom: 1px solid var(--line);
+  margin: 0 0 1rem;
+}
+
+.tabs a {
+  padding: 0.5rem 0.9rem;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.tabs a.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+/* --- tables ------------------------------------------------------------ */
+
+.table-wrap {
+  overflow-x: auto;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.45rem 0.7rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+
+th {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+td.num,
+th.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+time,
+.nowrap {
+  white-space: nowrap;
+}
+
+.nowrap code {
+  overflow-wrap: normal;
+}
+
+th.actions {
+  display: table-cell;
+}
+
+td.actions {
+  display: table-cell;
+  white-space: nowrap;
+  text-align: right;
+}
+
+td.actions button + button {
+  margin-left: 0.3rem;
+}
+
+/* Long paths may break, but don't make their column narrow. */
+td a,
+td code {
+  overflow-wrap: break-word;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin: 0.6rem 0 0;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0 0 0.8rem;
+}
+
+/* --- badges and tags --------------------------------------------------- */
+
+.badge {
+  display: inline-block;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  background: var(--tag-bg);
+  color: var(--text);
+}
+
+.badge.error,
+.badge.state-retrying {
+  background: var(--error-bg);
+  color: var(--error);
+}
+
+.badge.warning,
+.badge.state-throttled {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.badge.info,
+.badge.state-discovering,
+.badge.state-crawling,
+.badge.state-fetching,
+.badge.state-queued {
+  background: var(--info-bg);
+  color: var(--info);
+}
+
+.badge.ok,
+.badge.state-idle,
+.badge.state-done {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.tagbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0 0 0.8rem;
+}
+
+.tagbutton {
+  padding: 0.2rem 0.5rem;
+}
+
+.tagbutton.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* --- forms ------------------------------------------------------------- */
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  padding: 0.3rem 0.7rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--card);
+}
+
+button.danger {
+  color: var(--error);
+}
+
+input[type='text'],
+input[type='search'],
+input[type='number'],
+select,
+textarea {
+  padding: 0.3rem 0.5rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+input:disabled {
+  color: var(--muted);
+  background: var(--bg);
+}
+
+textarea {
+  font: 13px/1.4 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  resize: vertical;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 1rem;
+  margin: 0 0 1rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  flex: 1 1 14rem;
+  min-width: 0;
+  margin: 0 0 0.2rem;
+}
+
+.field .label {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.settings > .check {
+  margin: 0 0 1rem;
+}
+
+.checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 0.2rem 1rem;
+  margin: 0.2rem 0 1rem;
+}
+
+/* --- messages ---------------------------------------------------------- */
+
+.error[role='alert'] {
+  padding: 0.8rem 1rem;
+  background: var(--error-bg);
+  color: var(--error);
+  border-radius: 6px;
+}
+
+.error ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.2rem;
+}
+
+#toasts {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: 28rem;
+}
+
+.toast {
+  padding: 0.6rem 0.9rem;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
+}
+
+.toast.ok {
+  border-left: 4px solid var(--ok);
+}
+
+.toast.bad {
+  border-left: 4px solid var(--error);
+}

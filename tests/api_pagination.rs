@@ -116,10 +116,15 @@ async fn state_filter_accepts_several_values() {
     let (_, list) = app.get("/api/v1/sites?state=stopped").await;
     assert_eq!(names(&list), ["b.example.org"]);
 
-    let (_, list) = app.get("/api/v1/sites?state=crawling").await;
+    // New sites have pages that were never scanned.
+    let (_, list) = app.get("/api/v1/sites?state=discovering").await;
     assert_eq!(list["total"], 2);
+    let (_, list) = app.get("/api/v1/sites?state=crawling").await;
+    assert_eq!(list["total"], 0);
 
-    let (_, list) = app.get("/api/v1/sites?state=crawling&state=stopped").await;
+    let (_, list) = app
+        .get("/api/v1/sites?state=discovering&state=stopped")
+        .await;
     assert_eq!(list["total"], 3);
 
     let (_, list) = app.get("/api/v1/sites?has_issues=true").await;

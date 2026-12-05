@@ -41,6 +41,8 @@ impl Crawl {
         }
         site["settings"]["interval_min_s"] = json!(0);
         site["settings"]["interval_max_s"] = json!(0);
+        site["settings"]["discover_interval_min_s"] = json!(0);
+        site["settings"]["discover_interval_max_s"] = json!(0);
         let (status, site) = app.post("/api/v1/sites", site).await;
         assert_eq!(status, StatusCode::CREATED, "{site}");
 
@@ -105,9 +107,9 @@ impl Crawl {
         body["items"].as_array().unwrap().clone()
     }
 
-    /// All pages of the site by path.
+    /// All pages of the site by path, the linked files included.
     pub async fn pages(&self) -> BTreeMap<String, Value> {
-        self.items("/pages?limit=500")
+        self.items("/pages?limit=500&files=true")
             .await
             .into_iter()
             .map(|page| (page["path"].as_str().unwrap().to_owned(), page))

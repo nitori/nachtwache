@@ -8,7 +8,7 @@ pub mod fixture_site;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use nachtwache::api;
 use nachtwache::app::AppState;
@@ -28,15 +28,21 @@ pub struct TestApp {
 
 impl TestApp {
     pub async fn new() -> Self {
+        Self::with_config(|_| {}).await
+    }
+
+    /// The application with changed installation settings.
+    pub async fn with_config(change: impl FnOnce(&mut Config)) -> Self {
         let var_dir = tempfile::tempdir().expect("temp dir");
-        let config = Config {
+        let mut config = Config {
             api_tokens: vec![TOKEN.to_owned()],
             var_dir: var_dir.path().to_owned(),
             // The crawl tests hit one local server many times in a row.
-            per_ip_min_gap_s: 0,
+            per_ip_max_per_minute: 0,
             request_timeout_s: 5,
             ..Config::default()
         };
+        change(&mut config);
         let state = AppState::new(config).await.expect("app state");
         Self {
             router: api::router(state.clone()),
@@ -86,6 +92,30 @@ impl TestApp {
             })
         };
         (status, json)
+    }
+
+    /// Sends any request and returns the response as it is, for tests about
+    /// headers and bodies that are not JSON.
+    pub async fn raw(&self, request: Request<Body>) -> (StatusCode, HeaderMap, String) {
+        let response = self
+            .router
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("response");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (
+            status,
+            headers,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
     }
 
     pub async fn get(&self, path: &str) -> (StatusCode, Value) {

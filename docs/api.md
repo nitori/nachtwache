@@ -79,6 +79,7 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
 | DELETE | `/sites/{site_id}/ignore-rules/{rule_id}` | Delete an ignore rule                         |
 |        | **Across sites**                        |                                                 |
 | GET    | `/issues`                               | Issues of all sites                             |
+| GET    | `/kinds`                                | Every kind of issue there is                    |
 
 ---
 
@@ -96,6 +97,8 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
   "settings": {
     "interval_min_s": 30,
     "interval_max_s": 60,
+    "discover_interval_min_s": 1,
+    "discover_interval_max_s": 5,
     "max_pages": 5000,
     "exclude_patterns": ["^/suche/"],
     "ignore_query_params": ["utm_*", "fbclid", "gclid"],
@@ -105,7 +108,9 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
   },
   "crawl": {
     "pages_total": 1873,
+    "files": 41,
     "pages_queued": 212,
+    "pages_new": 0,
     "pages_retrying": 1,
     "current_page": "/produkte/alpha/",
     "last_scan_at": "2026-12-04T16:20:00Z",
@@ -127,10 +132,25 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
 
 | State       | Meaning                                                              |
 |-------------|----------------------------------------------------------------------|
-| `crawling`  | Pages are due and being scanned.                                     |
+| `discovering` | Pages that were never scanned are due; they are scanned at the fast pace. |
+| `crawling`  | Known pages are due and being scanned again, at the slow pace.       |
 | `idle`      | Nothing is due. `crawl.next_due_at` says when the next page is due.  |
 | `throttled` | Scanning at a reduced pace after 429s or server errors.              |
 | `stopped`   | Stopped through the API until `start` or `rescan` is called.         |
+
+The pause between two requests to a site is a random number of seconds
+between two bounds. `settings.discover_interval_min_s` / `…_max_s` apply while
+the site has due pages that were never scanned (`crawl.pages_new` > 0), and
+`settings.interval_min_s` / `…_max_s` otherwise. `crawl.interval_s` is the
+shortest pause at the pace that applies right now, slow-down included.
+
+`crawl.files` counts the linked files: URLs that answered 2xx with something
+that is not HTML (PDFs, images, downloads) and have no open error or warning.
+They are scanned like pages, so a link to a file that is gone is noticed, but
+they are not pages: `crawl.pages_total`, the `ok` tag and the page list leave
+them out. The page list shows them with `files=true`, `files=only` or
+`tag=not_html`. A file that stops answering 2xx is listed again like any page
+with a problem.
 
 `issues.errors` and `issues.warnings` count open issues, including site-level ones.
 
@@ -172,7 +192,7 @@ All three return `200` with the updated site object.
 Lifts `stopped`. Pages that became due in the meantime are scanned in the
 normal order.
 
-If the site is not stopped (`crawling`, `idle` or `throttled`), the call is a
+If the site is not stopped (`discovering`, `crawling`, `idle` or `throttled`), the call is a
 no-op: nothing is rescheduled, and it still returns `200` with the unchanged
 site object. Calling it twice is therefore safe.
 
@@ -229,8 +249,10 @@ waiting for the next attempt), `done`.
 `source.kind`: `seed`, `link`, `redirect`, `sitemap`. For `sitemap`, `source`
 holds `url` (the sitemap's URL) instead of `page_id` and `path`.
 
-`tags`: the kinds of the page's open issues, or `["ok"]` when it has no open
-error or warning. Info tags such as `redirect` can appear next to `ok`.
+`tags`: the kinds of the page's open issues, or `["ok"]` when its last scan
+gave a result and it has no open error or warning. Info tags such as
+`redirect` can appear next to `ok`. A page that is `queued` for its first scan
+or `retrying` has no `ok`, so its tags can be empty.
 
 ### `GET /sites/{site_id}/pages`
 
@@ -243,6 +265,7 @@ error or warning. Info tags such as `redirect` can appear next to `ok`.
 | `status`     | `404`, `4xx`       | HTTP status or class of the last scan                |
 | `in_sitemap` | `true`             |                                                      |
 | `source_page_id` | `9001`         | pages that were found on this page                   |
+| `files`      | `true`, `only`     | also list linked files, or only them. Default: files are left out (see below). |
 | `q`          | `/produkte/`       | path contains                                        |
 | `sort`       | `path` (default), `-open_errors`, `-last_scanned_at`, `next_scan_at` |    |
 | `limit`, `offset` |               |                                                      |
@@ -327,6 +350,7 @@ are about is only known from a sitemap. `?scope=site` lists them.
 | `fetch_failed` | `{ "error": "timeout", "attempts": 4 }`                          |
 | `noindex`      | `{ "meta_robots": "noindex,follow", "x_robots_tag": null }`      |
 | `redirect`     | `{ "status": 301, "target": "https://www.example.org/neu/" }`    |
+| `page_too_large` | `{ "limit_bytes": 5242880, "content_length": 13107200 }`; `content_length` is `null` when the server names none, which is the rule for compressed answers |
 | `link_to_redirect` | `{ "link": "/produkte", "target_page_id": 9556, "status": 301, "redirects_to": "/produkte/" }` |
 | `link_not_canonical` | `{ "link": "/kategorie/a/artikel-1/", "target_page_id": 9557, "canonical": "/artikel-1/" }` |
 | `typo3_oops`   | `{ "match": "Oops, an error occurred! Code: 2026120409…", "count": 1 }` |
@@ -349,6 +373,18 @@ The full list of kinds is in [plan.md](plan.md#first-set).
 | `since`    | `2026-12-04T00:00:00Z` | first seen at or after                          |
 | `sort`     | `-first_seen_at` (default), `-last_seen_at`, `severity` |               |
 | `limit`, `offset` |          |                                                        |
+
+### `GET /kinds`
+Every kind of issue nachtwache knows, for forms and filters, so that a client
+doesn't carry a list of its own:
+
+```json
+{ "kind": "broken_link", "scope": "page" }
+```
+
+`scope` is `page` for kinds that are found on pages and can be ignored by
+rule, and `site` for the [site-level kinds](plan.md#site-level-issues). All of
+them are accepted in `settings.disabled_checks`. The usual list envelope.
 
 ---
 

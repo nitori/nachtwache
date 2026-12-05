@@ -13,7 +13,9 @@ use crate::issues::kind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SiteState {
-    /// Pages are due and being scanned.
+    /// Pages that were never scanned are waiting: scanning at the fast pace.
+    Discovering,
+    /// Known pages are due and being scanned again.
     Crawling,
     /// Nothing is due.
     Idle,
@@ -24,10 +26,17 @@ pub enum SiteState {
 }
 
 impl SiteState {
-    pub const ALL: [SiteState; 4] = [Self::Crawling, Self::Idle, Self::Throttled, Self::Stopped];
+    pub const ALL: [SiteState; 5] = [
+        Self::Discovering,
+        Self::Crawling,
+        Self::Idle,
+        Self::Throttled,
+        Self::Stopped,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Discovering => "discovering",
             Self::Crawling => "crawling",
             Self::Idle => "idle",
             Self::Throttled => "throttled",
@@ -58,10 +67,15 @@ impl TryFrom<String> for SiteState {
 /// The per-site settings a user can change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteSettings {
-    /// Lower bound of the pause between two requests to the site, in seconds.
+    /// Lower bound of the pause between two requests to the site, in seconds,
+    /// while known pages are scanned again.
     pub interval_min_s: i64,
     /// Upper bound of that pause.
     pub interval_max_s: i64,
+    /// The same two bounds while the site has pages that were never scanned:
+    /// a new site is worked through quickly, the daily rescans go slowly.
+    pub discover_interval_min_s: i64,
+    pub discover_interval_max_s: i64,
     /// Safety cap on the number of pages kept for the site.
     pub max_pages: i64,
     /// Regexes on path + query; matching URLs are not crawled.
@@ -81,6 +95,8 @@ impl Default for SiteSettings {
         Self {
             interval_min_s: 30,
             interval_max_s: 60,
+            discover_interval_min_s: 1,
+            discover_interval_max_s: 5,
             max_pages: 5000,
             exclude_patterns: Vec::new(),
             ignore_query_params: Vec::new(),
@@ -91,13 +107,25 @@ impl Default for SiteSettings {
     }
 }
 
+impl SiteSettings {
+    /// The bounds of the pause between two requests: the fast pair while the
+    /// site is discovering pages, the slow pair for rescans.
+    pub fn interval_bounds(&self, discovering: bool) -> (i64, i64) {
+        if discovering {
+            (self.discover_interval_min_s, self.discover_interval_max_s)
+        } else {
+            (self.interval_min_s, self.interval_max_s)
+        }
+    }
+}
+
 /// Field name -> what is wrong with it.
 pub type FieldErrors = BTreeMap<String, String>;
 
 impl SiteSettings {
     /// Checks the settings and reports every invalid field under `settings.<name>`.
     pub fn validate(&self, errors: &mut FieldErrors) {
-        // 0 is allowed: the pause between requests to one IP address still applies.
+        // 0 is allowed: the site is then crawled as fast as its server answers.
         if self.interval_min_s < 0 {
             errors.insert(
                 "settings.interval_min_s".into(),
@@ -108,6 +136,18 @@ impl SiteSettings {
             errors.insert(
                 "settings.interval_max_s".into(),
                 "must not be smaller than interval_min_s".into(),
+            );
+        }
+        if self.discover_interval_min_s < 0 {
+            errors.insert(
+                "settings.discover_interval_min_s".into(),
+                "must not be negative".into(),
+            );
+        }
+        if self.discover_interval_max_s < self.discover_interval_min_s {
+            errors.insert(
+                "settings.discover_interval_max_s".into(),
+                "must not be smaller than discover_interval_min_s".into(),
             );
         }
         if self.max_pages < 1 {
@@ -202,6 +242,25 @@ mod tests {
         assert!(errors.contains_key("settings.interval_min_s"));
         assert!(errors.contains_key("settings.interval_max_s"));
         assert!(errors.contains_key("settings.max_pages"));
+
+        let errors = errors_of(&SiteSettings {
+            discover_interval_min_s: 5,
+            discover_interval_max_s: 1,
+            ..SiteSettings::default()
+        });
+        assert!(errors.contains_key("settings.discover_interval_max_s"));
+        let errors = errors_of(&SiteSettings {
+            discover_interval_min_s: -1,
+            ..SiteSettings::default()
+        });
+        assert!(errors.contains_key("settings.discover_interval_min_s"));
+    }
+
+    #[test]
+    fn a_discovering_site_uses_the_fast_bounds() {
+        let settings = SiteSettings::default();
+        assert_eq!(settings.interval_bounds(true), (1, 5));
+        assert_eq!(settings.interval_bounds(false), (30, 60));
     }
 
     #[test]
