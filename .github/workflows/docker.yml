@@ -4,6 +4,17 @@ on:
   push:
     branches: [master]
     tags: ["v*"]
+    # Only what goes into the image. Changes to the frontend, the docs or the
+    # tests build nothing. Tags are always built.
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - migrations/**
+      - Dockerfile
+      - docker-entrypoint.sh
+      - .dockerignore
+      - .github/workflows/docker.yml
   workflow_dispatch:
 
 permissions:

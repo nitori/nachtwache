@@ -11,7 +11,9 @@ workflow that pushes the image to `ghcr.io`.
 
 `.github/workflows/docker.yml`:
 
-- Runs on pushes to `master`, on `v*` tags, and manually.
+- Runs on pushes to `master` that change what goes into the image (the
+  sources, the migrations, the manifest, the Docker files, the workflow), on
+  `v*` tags, and manually. Changes to `ui/`, `docs/` or `tests/` build nothing.
 - Builds with buildx and pushes to `ghcr.io/<owner>/nachtwache`
   (`docker/login-action`, `docker/metadata-action`, `docker/build-push-action`).
 - Tags: `latest` (default branch), `sha-<short>`, and the version for `v*` tags.
