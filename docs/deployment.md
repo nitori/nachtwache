@@ -102,6 +102,7 @@ var
 docs
 ui
 tests
+*.md
 Dockerfile
 ```
 
