@@ -80,7 +80,8 @@ pub fn findings(
 
         if let Some(canonical) = target.canonical
             && let Target::Internal(canonical) = rules.classify(canonical.clone())
-            && canonical != path
+            // Tracking parameters and the like don't make a link wrong.
+            && rules.canonical_form(&canonical) != rules.canonical_form(path)
         {
             findings.push(
                 Finding::warning(
@@ -220,6 +221,41 @@ mod tests {
             ..target(200)
         };
         assert!(findings(SourceKind::Link, &page, &rules()).is_empty());
+    }
+
+    #[test]
+    fn ignored_parameters_are_no_difference_to_the_canonical() {
+        let settings = crate::site::SiteSettings {
+            canonical_ignore_params: vec!["utm_source".into(), "^tw_".into()],
+            ..Default::default()
+        };
+        let rules = UrlRules::new(ORIGIN, &settings).unwrap();
+        let canonical = url("/spenden/");
+        let page = |path: &'static str| ScannedTarget {
+            path,
+            canonical: Some(&canonical),
+            ..target(200)
+        };
+
+        for same in [
+            "/spenden/?tw_target=Projekt",
+            "/spenden/?utm_source=brief&tw_target=Projekt",
+        ] {
+            let found = findings(SourceKind::Link, &page(same), &rules);
+            assert!(found.is_empty(), "{same}: {found:?}");
+        }
+
+        // Another parameter is still a difference, and the link is named as written.
+        let found = findings(
+            SourceKind::Link,
+            &page("/spenden/?tw_target=Projekt&seite=2"),
+            &rules,
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].details["link"],
+            "/spenden/?tw_target=Projekt&seite=2"
+        );
     }
 
     #[test]

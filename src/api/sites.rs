@@ -148,6 +148,7 @@ struct SettingsPatch {
     max_pages: Option<i64>,
     exclude_patterns: Option<Vec<String>>,
     ignore_query_params: Option<Vec<String>>,
+    canonical_ignore_params: Option<Vec<String>>,
     error_patterns: Option<Vec<String>>,
     disabled_checks: Option<Vec<String>>,
     notify_emails: Option<Vec<String>>,
@@ -173,6 +174,10 @@ impl SettingsPatch {
         set(&mut settings.max_pages, self.max_pages);
         set(&mut settings.exclude_patterns, self.exclude_patterns);
         set(&mut settings.ignore_query_params, self.ignore_query_params);
+        set(
+            &mut settings.canonical_ignore_params,
+            self.canonical_ignore_params,
+        );
         set(&mut settings.error_patterns, self.error_patterns);
         set(&mut settings.disabled_checks, self.disabled_checks);
         set(&mut settings.notify_emails, self.notify_emails);

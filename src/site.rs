@@ -64,6 +64,73 @@ impl TryFrom<String> for SiteState {
     }
 }
 
+/// What `canonical_ignore_params` starts with: the usual tracking and
+/// campaign parameters, which say where a visitor came from, not which page
+/// is meant. Sites that existed before got the same list from migration 0006.
+pub const DEFAULT_CANONICAL_IGNORE_PARAMS: &[&str] = &[
+    // Matomo
+    "mtm_campaign",
+    "mtm_keyword",
+    "mtm_kwd",
+    "mtm_source",
+    "mtm_medium",
+    "mtm_content",
+    "mtm_cid",
+    "mtm_group",
+    "mtm_placement",
+    // Piwik
+    "pk_campaign",
+    "pk_kwd",
+    "_stg_debug",
+    // Google
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id",
+    "utm_source_platform",
+    "utm_creative_format",
+    "utm_marketing_tactic",
+    "gtm_debug",
+    "_ga",
+    "_gl",
+    // Google ads
+    "gad",
+    "gad_campaignid",
+    "gad_source",
+    "gbraid",
+    "gclid",
+    "dclid",
+    "wbraid",
+    // Facebook
+    "fbclid",
+    // Microsoft Bing ads
+    "msclkid",
+    // HubSpot
+    "hsa_acc",
+    "hsa_ad",
+    "hsa_cam",
+    "hsa_grp",
+    "hsa_kw",
+    "hsa_mt",
+    "hsa_net",
+    "hsa_src",
+    "hsa_tgt",
+    "hsa_ver",
+    "hsa_ol",
+    "hsa_la",
+    "_hsenc",
+    "_hsmi",
+    "__hssc",
+    "__hstc",
+    "__hsfp",
+    "hsCtaTracking",
+    "submissionGuid",
+    // LinkedIn
+    "li_fat_id",
+];
+
 /// The per-site settings a user can change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteSettings {
@@ -80,8 +147,13 @@ pub struct SiteSettings {
     pub max_pages: i64,
     /// Regexes on path + query; matching URLs are not crawled.
     pub exclude_patterns: Vec<String>,
-    /// Query parameters that don't make a different page, e.g. `utm_*`.
+    /// Query parameters that don't make a different page; they are removed
+    /// from every URL. How one is written: `name` is that parameter, `^name` every one starting with it, `~name`
+    /// every one containing it.
     pub ignore_query_params: Vec<String>,
+    /// Query parameters that are left out when a link is compared with the
+    /// canonical URL of its target. Written like `ignore_query_params`.
+    pub canonical_ignore_params: Vec<String>,
     /// Extra regexes whose match in a page is reported as an error.
     pub error_patterns: Vec<String>,
     /// Kinds of issues that are not reported for this site.
@@ -100,6 +172,10 @@ impl Default for SiteSettings {
             max_pages: 5000,
             exclude_patterns: Vec::new(),
             ignore_query_params: Vec::new(),
+            canonical_ignore_params: DEFAULT_CANONICAL_IGNORE_PARAMS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
             error_patterns: Vec::new(),
             disabled_checks: Vec::new(),
             notify_emails: Vec::new(),
@@ -155,6 +231,16 @@ impl SiteSettings {
         }
         check_regexes("settings.exclude_patterns", &self.exclude_patterns, errors);
         check_regexes("settings.error_patterns", &self.error_patterns, errors);
+        check_param_patterns(
+            "settings.ignore_query_params",
+            &self.ignore_query_params,
+            errors,
+        );
+        check_param_patterns(
+            "settings.canonical_ignore_params",
+            &self.canonical_ignore_params,
+            errors,
+        );
         if let Some(unknown) = self
             .disabled_checks
             .iter()
@@ -183,6 +269,16 @@ fn check_regexes(field: &str, patterns: &[String], errors: &mut FieldErrors) {
             );
             return;
         }
+    }
+}
+
+/// A bare `^` or `~` would match every parameter.
+fn check_param_patterns(field: &str, patterns: &[String], errors: &mut FieldErrors) {
+    if let Some(bad) = patterns
+        .iter()
+        .find(|p| p.trim_start_matches(['^', '~', '=']).is_empty())
+    {
+        errors.insert(field.to_owned(), format!("`{bad}` names no parameter"));
     }
 }
 
@@ -218,6 +314,22 @@ pub fn normalize_always_scan(paths: &[String]) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_migration_gives_existing_sites_the_default_list() {
+        let sql = include_str!("../migrations/0006_canonical_ignore_params.sql");
+        let list = serde_json::to_string(DEFAULT_CANONICAL_IGNORE_PARAMS).unwrap();
+        assert!(sql.contains(&format!("'{list}'")));
+    }
+
+    #[test]
+    fn a_canonical_parameter_needs_a_name() {
+        let settings = SiteSettings {
+            canonical_ignore_params: vec!["^tw_".into(), "~".into()],
+            ..SiteSettings::default()
+        };
+        assert!(errors_of(&settings).contains_key("settings.canonical_ignore_params"));
+    }
 
     fn errors_of(settings: &SiteSettings) -> FieldErrors {
         let mut errors = FieldErrors::new();

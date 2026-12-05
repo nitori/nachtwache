@@ -21,8 +21,41 @@ const MAX_TITLE_CHARS: usize = 300;
 pub struct UrlRules {
     origin: Url,
     origin_key: String,
-    ignored_params: Vec<ParamPattern>,
+    ignored_params: Vec<NamePattern>,
+    canonical_ignored_params: Vec<NamePattern>,
     excluded: Vec<Regex>,
+}
+
+/// A pattern for the name of a query parameter (`ignore_query_params`,
+/// `canonical_ignore_params`).
+#[derive(Debug, Clone)]
+enum NamePattern {
+    /// `name` or `=name`
+    Equals(String),
+    /// `^name`
+    StartsWith(String),
+    /// `~name`
+    Contains(String),
+}
+
+impl NamePattern {
+    fn parse(pattern: &str) -> Self {
+        if let Some(start) = pattern.strip_prefix('^') {
+            Self::StartsWith(start.to_owned())
+        } else if let Some(part) = pattern.strip_prefix('~') {
+            Self::Contains(part.to_owned())
+        } else {
+            Self::Equals(pattern.strip_prefix('=').unwrap_or(pattern).to_owned())
+        }
+    }
+
+    fn matches(&self, name: &str) -> bool {
+        match self {
+            Self::Equals(exact) => name == exact,
+            Self::StartsWith(start) => name.starts_with(start.as_str()),
+            Self::Contains(part) => name.contains(part.as_str()),
+        }
+    }
 }
 
 /// Where a link leads, seen from the site.
@@ -38,29 +71,6 @@ pub enum Target {
     Unsupported,
 }
 
-#[derive(Debug, Clone)]
-enum ParamPattern {
-    Exact(String),
-    /// `utm_*` matches every parameter starting with `utm_`.
-    Prefix(String),
-}
-
-impl ParamPattern {
-    fn parse(pattern: &str) -> Self {
-        match pattern.strip_suffix('*') {
-            Some(prefix) => Self::Prefix(prefix.to_owned()),
-            None => Self::Exact(pattern.to_owned()),
-        }
-    }
-
-    fn matches(&self, name: &str) -> bool {
-        match self {
-            Self::Exact(exact) => name == exact,
-            Self::Prefix(prefix) => name.starts_with(prefix.as_str()),
-        }
-    }
-}
-
 impl UrlRules {
     /// Builds the rules of a site. Returns `None` if the stored origin is not
     /// a URL, which the API prevents. Invalid exclude patterns are skipped;
@@ -73,7 +83,12 @@ impl UrlRules {
             ignored_params: settings
                 .ignore_query_params
                 .iter()
-                .map(|p| ParamPattern::parse(p))
+                .map(|p| NamePattern::parse(p))
+                .collect(),
+            canonical_ignored_params: settings
+                .canonical_ignore_params
+                .iter()
+                .map(|p| NamePattern::parse(p))
                 .collect(),
             excluded: settings
                 .exclude_patterns
@@ -120,6 +135,29 @@ impl UrlRules {
             return Target::Excluded;
         }
         Target::Internal(path)
+    }
+
+    /// A path + query as it is compared with a canonical URL: without the
+    /// site's `canonical_ignore_params`. What is left stays as written.
+    pub fn canonical_form(&self, path: &str) -> String {
+        let Some((before, query)) = path.split_once('?') else {
+            return path.to_owned();
+        };
+        let ignored = |part: &&str| {
+            url::form_urlencoded::parse(part.as_bytes())
+                .next()
+                .is_some_and(|(name, _)| {
+                    self.canonical_ignored_params
+                        .iter()
+                        .any(|pattern| pattern.matches(&name))
+                })
+        };
+        let kept: Vec<&str> = query.split('&').filter(|part| !ignored(part)).collect();
+        if kept.is_empty() {
+            before.to_owned()
+        } else {
+            format!("{before}?{}", kept.join("&"))
+        }
     }
 
     /// Removes ignored parameters. A query without any is left exactly as it
@@ -289,7 +327,7 @@ mod tests {
 
     #[test]
     fn ignored_query_parameters_are_removed() {
-        let r = rules_with(&["utm_*", "fbclid"], &[]);
+        let r = rules_with(&["^utm_", "fbclid"], &[]);
         assert_eq!(
             resolve(&r, "/a/?utm_source=x&page=2&fbclid=abc&utm_medium=y"),
             internal("/a/?page=2")
@@ -302,7 +340,7 @@ mod tests {
 
     #[test]
     fn a_query_without_ignored_parameters_is_left_as_written() {
-        let r = rules_with(&["utm_*"], &[]);
+        let r = rules_with(&["^utm_"], &[]);
         assert_eq!(
             resolve(&r, "/suche?q=a%20b&x=%C3%A4"),
             internal("/suche?q=a%20b&x=%C3%A4")
@@ -363,6 +401,33 @@ mod tests {
         let links = extract_from("<p>nichts</p>", &rules());
         assert_eq!(links, PageLinks::default());
         assert_eq!(extract_from("<title> </title>", &rules()).title, None);
+    }
+
+    #[test]
+    fn the_canonical_form_leaves_out_the_sites_parameters() {
+        let settings = SiteSettings {
+            canonical_ignore_params: vec![
+                "utm_source".into(),
+                "=ref".into(),
+                "^tx_spende[".into(),
+                "~[tmp]".into(),
+            ],
+            ..SiteSettings::default()
+        };
+        let r = UrlRules::new("https://www.example.org", &settings).unwrap();
+
+        assert_eq!(r.canonical_form("/a/"), "/a/");
+        assert_eq!(r.canonical_form("/a/?utm_source=mail&ref=x"), "/a/");
+        // A name is matched as a whole unless the pattern says otherwise.
+        assert_eq!(
+            r.canonical_form("/a/?utm_source_x=1&referrer=2"),
+            "/a/?utm_source_x=1&referrer=2"
+        );
+        // Names are compared decoded; what stays keeps its spelling and order.
+        assert_eq!(
+            r.canonical_form("/a/?b=%C3%A4&tx_spende%5Bziel%5D=1&a=2&x[tmp]=3"),
+            "/a/?b=%C3%A4&a=2"
+        );
     }
 
     #[test]

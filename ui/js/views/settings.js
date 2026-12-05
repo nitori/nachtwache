@@ -10,7 +10,7 @@ export function settingsTab(site) {
   const text = (value, attrs = {}) => h('input', { type: 'text', value, ...attrs });
   const number = (value, min) => h('input', { type: 'number', value, min, required: true });
   const list = (values, placeholder) =>
-    h('textarea', { rows: Math.max(3, values.length + 1), placeholder, value: values.join('\n') });
+    h('textarea', { rows: 10, placeholder, value: values.join('\n') });
 
   const name = text(site.name, { required: true });
   const noindex = h('input', { type: 'checkbox', checked: site.expect_noindex });
@@ -21,7 +21,8 @@ export function settingsTab(site) {
   const discoverMax = number(settings.discover_interval_max_s, 0);
   const maxPages = number(settings.max_pages, 1);
   const exclude = list(settings.exclude_patterns, '^/suche/');
-  const ignoreParams = list(settings.ignore_query_params, 'utm_*');
+  const ignoreParams = list(settings.ignore_query_params, '^utm_');
+  const canonicalParams = list(settings.canonical_ignore_params, 'utm_source');
   const errorPatterns = list(settings.error_patterns, 'Es ist ein Fehler aufgetreten');
   const emails = list(settings.notify_emails, 'name@example.org');
 
@@ -65,6 +66,7 @@ export function settingsTab(site) {
             max_pages: Number(maxPages.value),
             exclude_patterns: lines(exclude.value),
             ignore_query_params: lines(ignoreParams.value),
+            canonical_ignore_params: lines(canonicalParams.value),
             error_patterns: lines(errorPatterns.value),
             disabled_checks: [...disabled],
             notify_emails: lines(emails.value),
@@ -130,12 +132,25 @@ export function settingsTab(site) {
         { class: 'row' },
         field('Always scanned', alwaysScan, 'One path per line. Scanned first every day and never dropped.'),
         field('Not crawled', exclude, 'One regular expression per line, on path and query.'),
-        field('Ignored query parameters', ignoreParams, 'One per line. utm_* matches every parameter starting with utm_.'),
+        field('Own error texts', errorPatterns, 'One regular expression per line. A match in a page is an error.'),
       ),
       h(
         'div',
         { class: 'row' },
-        field('Own error texts', errorPatterns, 'One regular expression per line. A match in a page is an error.'),
+        field('Ignored query parameters', ignoreParams, [
+          'Removed from every link before it is followed. One per line: ',
+          h('code', null, 'name'),
+          ' is that parameter, ',
+          h('code', null, '^name'),
+          ' every one starting with it, ',
+          h('code', null, '~name'),
+          ' every one containing it.',
+        ]),
+        field(
+          'Query parameters that are no difference to the canonical URL',
+          canonicalParams,
+          'Written the same way. Links are still followed as written; the parameters only don\'t count when a link is compared with a canonical URL.',
+        ),
         field('Extra recipients of the digest', emails, 'One email address per line.'),
       ),
       h('div', { class: 'field' }, h('span', { class: 'label' }, 'Not reported for this site'), checks),

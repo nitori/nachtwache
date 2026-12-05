@@ -181,7 +181,7 @@ async fn url_rules_and_the_page_cap_apply_to_sitemap_entries() {
     let crawl = Crawl::with_settings(json!({
         "max_pages": 3,
         "exclude_patterns": ["^/suche/"],
-        "ignore_query_params": ["utm_*"]
+        "ignore_query_params": ["^utm_"]
     }))
     .await;
     crawl.web.page("/", "Start", &[]);

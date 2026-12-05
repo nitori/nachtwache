@@ -66,6 +66,15 @@ code {
   overflow-wrap: anywhere;
 }
 
+/* In a hint, code needs more than its font to stand out. */
+small code {
+  padding: 0.05rem 0.3rem;
+  border-radius: 3px;
+  background: var(--info-bg);
+  color: var(--info);
+  font-size: 12px;
+}
+
 pre {
   margin: 0.4rem 0 0;
   padding: 0.5rem;

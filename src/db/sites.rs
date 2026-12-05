@@ -24,6 +24,7 @@ pub struct SiteRow {
     pub max_pages: i64,
     pub exclude_patterns: Json<Vec<String>>,
     pub ignore_query_params: Json<Vec<String>>,
+    pub canonical_ignore_params: Json<Vec<String>>,
     pub error_patterns: Json<Vec<String>>,
     pub disabled_checks: Json<Vec<String>>,
     pub notify_emails: Json<Vec<String>>,
@@ -60,6 +61,7 @@ impl SiteRow {
             max_pages: self.max_pages,
             exclude_patterns: self.exclude_patterns.0.clone(),
             ignore_query_params: self.ignore_query_params.0.clone(),
+            canonical_ignore_params: self.canonical_ignore_params.0.clone(),
             error_patterns: self.error_patterns.0.clone(),
             disabled_checks: self.disabled_checks.0.clone(),
             notify_emails: self.notify_emails.0.clone(),
@@ -131,10 +133,10 @@ pub async fn insert(
              origin, name, expect_noindex,
              interval_min_s, interval_max_s,
              discover_interval_min_s, discover_interval_max_s, max_pages,
-             exclude_patterns, ignore_query_params, error_patterns,
-             disabled_checks, notify_emails,
+             exclude_patterns, ignore_query_params, canonical_ignore_params,
+             error_patterns, disabled_checks, notify_emails,
              created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(origin)
     .bind(values.name)
@@ -146,6 +148,7 @@ pub async fn insert(
     .bind(s.max_pages)
     .bind(Json(&s.exclude_patterns))
     .bind(Json(&s.ignore_query_params))
+    .bind(Json(&s.canonical_ignore_params))
     .bind(Json(&s.error_patterns))
     .bind(Json(&s.disabled_checks))
     .bind(Json(&s.notify_emails))
@@ -169,8 +172,8 @@ pub async fn update(
              name = ?, expect_noindex = ?,
              interval_min_s = ?, interval_max_s = ?,
              discover_interval_min_s = ?, discover_interval_max_s = ?, max_pages = ?,
-             exclude_patterns = ?, ignore_query_params = ?, error_patterns = ?,
-             disabled_checks = ?, notify_emails = ?,
+             exclude_patterns = ?, ignore_query_params = ?, canonical_ignore_params = ?,
+             error_patterns = ?, disabled_checks = ?, notify_emails = ?,
              updated_at = ?
          WHERE id = ?",
     )
@@ -183,6 +186,7 @@ pub async fn update(
     .bind(s.max_pages)
     .bind(Json(&s.exclude_patterns))
     .bind(Json(&s.ignore_query_params))
+    .bind(Json(&s.canonical_ignore_params))
     .bind(Json(&s.error_patterns))
     .bind(Json(&s.disabled_checks))
     .bind(Json(&s.notify_emails))

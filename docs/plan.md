@@ -34,6 +34,8 @@ Per-site settings:
   on creation.
 - `exclude_patterns`, `ignore_query_params`, `max_pages`: keep the crawl out of
   endless URL spaces (calendars, search, faceted filters).
+- `canonical_ignore_params`: query parameters that are left out when a link is
+  compared with the canonical URL of its target (see `link_not_canonical`).
 - `error_patterns`: extra text patterns to report, for sites with a custom error message.
 - `disabled_checks`: checker ids to switch off for this site.
 
@@ -295,6 +297,17 @@ Notes on the two link checks:
   broken links on a page can be ignored on its own.
 - A canonical to another origin is `canonical_external` only, not both.
 - Several pages sharing one canonical is **not** checked.
+- For `link_not_canonical`, the site's `canonical_ignore_params` are left out
+  on both sides of the comparison: a link with a tracking or campaign
+  parameter (`?utm_source=…`, a donation widget's target) is not a wrong link.
+  The link is still followed and stored as written; this is the difference to
+  `ignore_query_params`, which removes parameters from the URLs themselves.
+  - How a parameter is written: `name` is that
+    parameter, `^name` every parameter starting with it, `~name` every one
+    containing it.
+  - A site starts with a list of the usual tracking and campaign parameters
+    (`utm_source`, `gclid`, `fbclid`, …).
+  - `ignore_query_params` is written the same way.
 - `link_not_canonical` can be legitimate: in a shop, every category link to an
   article whose canonical is the plain article URL is a link to a non-canonical
   URL. A sloppy link and a deliberate variant can't be told apart
@@ -388,7 +401,8 @@ CREATE TABLE sites (
     discover_interval_max_s INTEGER NOT NULL DEFAULT 5,  -- were never scanned
     max_pages           INTEGER NOT NULL DEFAULT 5000,
     exclude_patterns    TEXT NOT NULL DEFAULT '[]', -- JSON array of regexes on path+query
-    ignore_query_params TEXT NOT NULL DEFAULT '[]', -- JSON array, e.g. ["utm_*","fbclid"]
+    ignore_query_params TEXT NOT NULL DEFAULT '[]', -- JSON array, e.g. ["^utm_","fbclid"]
+    canonical_ignore_params TEXT NOT NULL DEFAULT '[]', -- JSON array, e.g. ["utm_source","^tw_"]
     error_patterns      TEXT NOT NULL DEFAULT '[]', -- JSON array of regexes
     disabled_checks     TEXT NOT NULL DEFAULT '[]', -- JSON array of checker ids
     notify_emails       TEXT NOT NULL DEFAULT '[]', -- JSON array

@@ -62,6 +62,11 @@ async fn create_reduces_the_url_to_its_origin() {
     assert_eq!(site["settings"]["interval_min_s"], 30);
     assert_eq!(site["settings"]["interval_max_s"], 60);
     assert_eq!(site["settings"]["max_pages"], 5000);
+    // Starts with the usual tracking parameters.
+    let ignored = site["settings"]["canonical_ignore_params"]
+        .as_array()
+        .unwrap();
+    assert!(ignored.contains(&json!("utm_source")), "{ignored:?}");
     assert!(site["created_at"].as_str().unwrap().ends_with('Z'));
 }
 
@@ -219,11 +224,19 @@ async fn patch_changes_only_what_is_given() {
             json!({
                 "name": "Example GmbH",
                 "expect_noindex": true,
-                "settings": { "max_pages": 100, "error_patterns": ["Fehler \\d+"] }
+                "settings": {
+                    "max_pages": 100,
+                    "error_patterns": ["Fehler \\d+"],
+                    "canonical_ignore_params": ["utm_source", "^tw_"]
+                }
             }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{site}");
+    assert_eq!(
+        site["settings"]["canonical_ignore_params"],
+        json!(["utm_source", "^tw_"])
+    );
     assert_eq!(site["name"], "Example GmbH");
     assert_eq!(site["expect_noindex"], true);
     assert_eq!(site["settings"]["max_pages"], 100);

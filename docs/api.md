@@ -101,7 +101,8 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
     "discover_interval_max_s": 5,
     "max_pages": 5000,
     "exclude_patterns": ["^/suche/"],
-    "ignore_query_params": ["utm_*", "fbclid", "gclid"],
+    "ignore_query_params": ["^utm_", "fbclid", "gclid"],
+    "canonical_ignore_params": ["utm_source", "gclid", "^tw_"],
     "error_patterns": [],
     "disabled_checks": [],
     "notify_emails": []
@@ -176,7 +177,17 @@ Query: `state`, `has_issues` (bool), `q` (name or origin contains),
 Any of `name`, `expect_noindex`, `always_scan`, `settings` (merged key by key).
 The origin can't be changed; create a new site instead.
 
-Changing `expect_noindex`, `error_patterns` or `disabled_checks` takes effect
+Two settings name query parameters, both written the same way: `name` is that
+parameter, `^name` every one starting with it, `~name` every one containing it.
+
+- `ignore_query_params` are removed from every URL before it is stored or
+  fetched, so they never make a different page.
+- `canonical_ignore_params` only make no difference when a link is compared
+  with a canonical URL; the link is still fetched as written. A new site has
+  the usual tracking parameters in it.
+
+Changing `expect_noindex`, `error_patterns`, `canonical_ignore_params` or
+`disabled_checks` takes effect
 as pages are scanned again. Call `rescan` to apply it everywhere at once.
 
 ### `DELETE /sites/{site_id}`

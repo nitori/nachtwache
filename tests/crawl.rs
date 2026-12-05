@@ -93,7 +93,7 @@ async fn nothing_is_scanned_again_before_it_is_due() {
 async fn url_rules_of_the_site_apply() {
     let crawl = Crawl::with_settings(json!({
         "exclude_patterns": ["^/suche/"],
-        "ignore_query_params": ["utm_*"]
+        "ignore_query_params": ["^utm_"]
     }))
     .await;
     crawl.web.page(
