@@ -77,8 +77,29 @@ pub mod kind {
     pub const LINK_TO_REDIRECT: &str = "link_to_redirect";
     pub const LINK_NOT_CANONICAL: &str = "link_not_canonical";
 
-    /// Every kind an issue on a page can have. These can be switched off per
-    /// site (`disabled_checks`) and silenced with ignore rules.
+    // About the site as a whole.
+    pub const SITE_UNREACHABLE: &str = "site_unreachable";
+    pub const ORIGIN_REDIRECT: &str = "origin_redirect";
+    pub const ROBOTS_DISALLOW_ALL: &str = "robots_disallow_all";
+    pub const SITEMAP_INVALID: &str = "sitemap_invalid";
+
+    /// The kinds only an issue about the site as a whole can have. The link
+    /// kinds can be site-level too, when the "link" is a sitemap entry.
+    pub const SITE_KINDS: [&str; 4] = [
+        SITE_UNREACHABLE,
+        ORIGIN_REDIRECT,
+        ROBOTS_DISALLOW_ALL,
+        SITEMAP_INVALID,
+    ];
+
+    /// Whether `name` is a kind of issue at all. Any kind can be switched off
+    /// per site (`disabled_checks`).
+    pub fn is_known(name: &str) -> bool {
+        PAGE_KINDS.contains(&name) || SITE_KINDS.contains(&name)
+    }
+
+    /// Every kind an issue on a page can have. These can be silenced with
+    /// ignore rules.
     pub const PAGE_KINDS: [&str; 21] = [
         NOT_FOUND,
         HTTP_4XX,
@@ -173,6 +194,10 @@ mod tests {
     fn page_kinds_are_looked_up_by_name() {
         assert_eq!(kind::page_kind("noindex"), Some(kind::NOINDEX));
         assert_eq!(kind::page_kind("ok"), None);
+        assert_eq!(kind::page_kind("sitemap_invalid"), None);
+        assert!(kind::is_known("sitemap_invalid"));
+        assert!(kind::is_known("noindex"));
+        assert!(!kind::is_known("ok"));
     }
 
     #[test]

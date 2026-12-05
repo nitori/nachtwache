@@ -311,8 +311,10 @@ Query: `limit`, `offset`.
   "ignore_rule_id": null
 }
 ```
-`page` is `null` for site-level issues (`site_unreachable`,
-`robots_disallow_all`, `origin_redirect`, `sitemap_invalid`).
+`page` is `null` for site-level issues: `site_unreachable`,
+`robots_disallow_all`, `origin_redirect`, `sitemap_invalid`, and the link kinds
+(`broken_link`, `link_to_redirect`, `link_not_canonical`) when the page they
+are about is only known from a sitemap. `?scope=site` lists them.
 
 `severity`: `error`, `warning`, `info`.
 
@@ -389,8 +391,9 @@ Body (optional):
 
 `409` for site-level issues, which have no page. Use `disabled_checks` for those.
 
-`settings.disabled_checks` and the `kind` of a rule must be kinds of page
-issues from the list in [plan.md](plan.md#first-set); anything else is a `422`.
+The `kind` of a rule must be a kind of page issue from the list in
+[plan.md](plan.md#first-set). `settings.disabled_checks` takes those and the
+[site-level kinds](plan.md#site-level-issues). Anything else is a `422`.
 
 ### `GET /sites/{site_id}/ignore-rules`
 Query: `kind`, `limit`, `offset`.

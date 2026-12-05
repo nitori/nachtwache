@@ -572,20 +572,20 @@ async fn the_crawler_works_through_a_site_on_its_own() {
     let site = wait_for_state(&crawl, "idle").await;
     assert_eq!(site["crawl"]["pages_total"], 4);
     assert!(site["crawl"]["current_page"].is_null());
-    assert_eq!(crawl.web.requests().len(), 4);
+    assert_eq!(crawl.web.page_requests().len(), 4);
 
     // A rescan through the API wakes the idle crawler at once.
     let (status, _) = crawl.app.post_empty(&crawl.url("/rescan")).await;
     assert_eq!(status, StatusCode::OK);
     tokio::time::sleep(Duration::from_millis(200)).await;
     wait_for_state(&crawl, "idle").await;
-    assert_eq!(crawl.web.requests().len(), 8);
+    assert_eq!(crawl.web.page_requests().len(), 8);
 
     // A stopped site is left alone, even when pages are due.
     crawl.app.post_empty(&crawl.url("/stop")).await;
     crawl.next_day().await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(crawl.web.requests().len(), 8);
+    assert_eq!(crawl.web.page_requests().len(), 8);
 
     running.abort();
 }

@@ -111,7 +111,7 @@ impl Fetcher {
         let headers = response.headers().clone();
         let content_type = header_text(&headers, CONTENT_TYPE.as_str());
         let body = if content_type.as_deref().is_some_and(is_html) {
-            let bytes = self.read_limited(&mut response).await?;
+            let bytes = read_limited(&mut response, self.max_body_bytes).await?;
             Some(decode(&bytes, content_type.as_deref()))
         } else {
             // Not parsed, so not downloaded: dropping the response ends it.
@@ -131,25 +131,63 @@ impl Fetcher {
         })
     }
 
-    /// Reads the body up to the size limit and cuts off the rest.
-    async fn read_limited(&self, response: &mut reqwest::Response) -> Result<Vec<u8>, FetchError> {
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|err| {
-            if err.is_timeout() {
-                FetchError::Timeout
-            } else {
-                FetchError::Body
-            }
-        })? {
-            let room = self.max_body_bytes.saturating_sub(bytes.len());
-            if chunk.len() >= room {
-                bytes.extend_from_slice(&chunk[..room]);
-                break;
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+    /// Requests a file the crawler reads itself (`robots.txt`, a sitemap),
+    /// with the same pacing as [`Fetcher::fetch`]. The body of a 2xx answer is
+    /// read whatever its type, up to `max_bytes`.
+    pub async fn fetch_file(&self, url: &Url, max_bytes: usize) -> Result<FetchedFile, FetchError> {
+        let ip = resolve(url).await?;
+        let _permit = self
+            .permits
+            .acquire()
+            .await
+            .map_err(|_| FetchError::Other)?;
+        self.ip_gate.wait(ip).await;
+
+        let mut response = self
+            .client
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(classify)?;
+        let status = response.status().as_u16();
+        let body = if response.status().is_success() {
+            read_limited(&mut response, max_bytes).await?
+        } else {
+            Vec::new()
+        };
+        Ok(FetchedFile { status, body })
     }
+}
+
+/// The answer to a request for a file.
+#[derive(Debug, Clone)]
+pub struct FetchedFile {
+    pub status: u16,
+    /// The raw body of a 2xx answer; empty otherwise.
+    pub body: Vec<u8>,
+}
+
+/// Reads the body up to the size limit and cuts off the rest.
+async fn read_limited(
+    response: &mut reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, FetchError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        if err.is_timeout() {
+            FetchError::Timeout
+        } else {
+            FetchError::Body
+        }
+    })? {
+        let room = max_bytes.saturating_sub(bytes.len());
+        if chunk.len() >= room {
+            bytes.extend_from_slice(&chunk[..room]);
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /// Resolves the host of a URL to the address the per-IP gap is keyed on.

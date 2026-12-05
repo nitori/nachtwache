@@ -70,7 +70,7 @@ pub struct SiteSettings {
     pub ignore_query_params: Vec<String>,
     /// Extra regexes whose match in a page is reported as an error.
     pub error_patterns: Vec<String>,
-    /// Kinds of page issues that are not reported for this site.
+    /// Kinds of issues that are not reported for this site.
     pub disabled_checks: Vec<String>,
     /// Additional recipients of the digest for this site.
     pub notify_emails: Vec<String>,
@@ -118,11 +118,11 @@ impl SiteSettings {
         if let Some(unknown) = self
             .disabled_checks
             .iter()
-            .find(|check| kind::page_kind(check).is_none())
+            .find(|check| !kind::is_known(check))
         {
             errors.insert(
                 "settings.disabled_checks".into(),
-                format!("`{unknown}` is not a kind of page issue"),
+                format!("`{unknown}` is not a kind of issue"),
             );
         }
         if let Some(bad) = self.notify_emails.iter().find(|e| !looks_like_email(e)) {

@@ -18,6 +18,14 @@ pub struct Carrier<'a> {
     pub path: &'a str,
 }
 
+/// What an issue is attached to.
+#[derive(Debug, Clone, Copy)]
+pub enum Holder<'a> {
+    Page(Carrier<'a>),
+    /// The site as a whole. Ignore rules don't reach these issues.
+    Site,
+}
+
 /// Loads the ignore rules of a site.
 pub async fn load_rules(conn: &mut SqliteConnection, site_id: i64) -> sqlx::Result<RuleSet> {
     Ok(RuleSet::new(
@@ -35,15 +43,24 @@ pub async fn page_findings(
     findings: &[Finding],
     now: UnixSeconds,
 ) -> sqlx::Result<()> {
-    let seen = store(conn, rules, site_id, page, None, findings, now).await?;
+    let seen = store(
+        conn,
+        rules,
+        site_id,
+        Holder::Page(page),
+        None,
+        findings,
+        now,
+    )
+    .await?;
     db::issues::resolve_unseen(conn, Scope::Page(page.page_id), &seen, now).await?;
     Ok(())
 }
 
 /// Stores what the scan of `target_page_id` says about the link that leads to
-/// it. The findings go onto `source`, the page with that link. Without a
-/// source (or without findings) the open issues about links to the target are
-/// resolved.
+/// it. The findings go onto `source`: the page with that link, or the site if
+/// a sitemap lists the target. Without a source (or without findings) the open
+/// issues about links to the target are resolved.
 ///
 /// Returns the pages whose issues changed. Besides the source that can be a
 /// page that used to be the source.
@@ -52,7 +69,7 @@ pub async fn link_findings(
     rules: &RuleSet,
     site_id: i64,
     target_page_id: i64,
-    source: Option<Carrier<'_>>,
+    source: Option<Holder<'_>>,
     findings: &[Finding],
     now: UnixSeconds,
 ) -> sqlx::Result<Vec<i64>> {
@@ -73,28 +90,58 @@ pub async fn link_findings(
     };
     let mut touched =
         db::issues::resolve_unseen(conn, Scope::LinksTo(target_page_id), &seen, now).await?;
-    touched.extend(source.map(|source| source.page_id));
+    if let Some(Holder::Page(source)) = source {
+        touched.push(source.page_id);
+    }
     Ok(touched)
 }
 
-/// Opens or refreshes the issues for findings on one page. Returns their ids.
+/// Stores findings about the site as a whole. `decided` names the kinds the
+/// caller has just made up its mind about: open site-level issues of those
+/// kinds that are not among the findings are resolved. Kinds it could not
+/// judge this time are left alone.
+pub async fn site_findings(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    decided: &[&str],
+    findings: &[Finding],
+    now: UnixSeconds,
+) -> sqlx::Result<()> {
+    let rules = RuleSet::default();
+    let seen = store(conn, &rules, site_id, Holder::Site, None, findings, now).await?;
+    let scope = Scope::Site {
+        site_id,
+        kinds: decided,
+    };
+    db::issues::resolve_unseen(conn, scope, &seen, now).await?;
+    Ok(())
+}
+
+/// Opens or refreshes the issues for findings on one holder. Returns their ids.
 async fn store(
     conn: &mut SqliteConnection,
     rules: &RuleSet,
     site_id: i64,
-    carrier: Carrier<'_>,
+    holder: Holder<'_>,
     related_page_id: Option<i64>,
     findings: &[Finding],
     now: UnixSeconds,
 ) -> sqlx::Result<Vec<i64>> {
     let mut ids = Vec::with_capacity(findings.len());
     for finding in findings {
+        let (page_id, ignore_rule_id) = match holder {
+            Holder::Page(page) => (
+                Some(page.page_id),
+                rules.matching(finding.kind, page.path, &finding.fingerprint),
+            ),
+            Holder::Site => (None, None),
+        };
         let seen = SeenIssue {
             site_id,
-            page_id: carrier.page_id,
+            page_id,
             related_page_id,
             finding,
-            ignore_rule_id: rules.matching(finding.kind, carrier.path, &finding.fingerprint),
+            ignore_rule_id,
         };
         ids.push(db::issues::upsert(conn, &seen, now).await?);
     }

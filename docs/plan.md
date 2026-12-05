@@ -70,6 +70,15 @@ are tags without being problems. The dashboard filters and groups pages by tag.
    `/sitemap.xml` is tried as a fallback. Sitemap indexes and `.xml.gz` are
    followed. Listed URLs of the site's origin are added as pages. The sitemap
    only helps find pages faster; the crawl works without one.
+   - This happens right before the first page scan of the day, and at once
+     after a site `rescan`.
+   - Only sitemaps on the site's own origin are read, at most 50 files.
+   - The site's URL rules (`exclude_patterns`, `ignore_query_params`,
+     `max_pages`) apply to the listed URLs as they do to links.
+   - Every listed page gets `in_sitemap`, however it was found. A page that
+     the sitemap named first has the sitemap as its source.
+   - Sitemaps are read with a simple pattern for `<loc>` instead of an XML
+     parser. The format is rigid, and this forgives small mistakes in a file.
 3. Every scanned HTML page is searched for `<a href>` links. Same-origin
    targets that aren't known yet become pages with this page as their source.
 4. A redirect is not followed automatically. The redirecting page is stored
@@ -83,7 +92,10 @@ The page list should only hold URLs that are still reachable through the site.
 
 - When a page is scanned **successfully** (2xx, HTML parsed), every page whose
   source is this page and whose link is no longer on it is scrapped.
-- A page with source kind `sitemap` is scrapped when it disappears from the sitemap.
+- A page with source kind `sitemap` is scrapped when it disappears from the
+  sitemap. That needs a complete reading: if `robots.txt` or one of the
+  sitemap files could not be fetched (5xx, timeout), nothing is taken away
+  that day.
 - Scrapping a page also scraps the pages that were found through it (their
   source is gone), down the whole subtree. `seed` pages are never scrapped.
 - A scrapped page may still be linked from somewhere else. It is then added
@@ -282,10 +294,22 @@ Rules match by path, not by page id, so they survive a page being scrapped and
 found again. For the link issues, the path is that of the page carrying the
 issue (the source page).
 
-Site-level issues (no page): `site_unreachable`, `robots_disallow_all`
-(`Disallow: /` for all agents, not reported with `expect_noindex`),
-`origin_redirect` (the front page redirects to another origin, e.g. to `www.`,
-so the site was probably created with the wrong origin), `sitemap_invalid`.
+### Site-level issues
+Issues about the site as a whole have no page. Ignore rules don't reach them;
+`disabled_checks` does.
+
+| Kind                  | Severity | Detects                                                        |
+|-----------------------|----------|----------------------------------------------------------------|
+| `site_unreachable`    | error    | none of the `always_scan` pages got a response (DNS, connection, timeout), after their retries |
+| `origin_redirect`     | warning  | `/` redirects to another origin, e.g. to `www.`, so the site was probably created with the wrong origin |
+| `robots_disallow_all` | warning  | `robots.txt` has `Disallow: /` for all agents and allows nothing again (not reported with `expect_noindex`) |
+| `sitemap_invalid`     | warning  | a sitemap named in `robots.txt` or in a sitemap index is missing or is not a sitemap; one issue per file. A missing `/sitemap.xml` that nothing names is fine. |
+| `broken_link`, `link_to_redirect`, `link_not_canonical` | as above | the same checks for a page whose source is a sitemap: "The sitemap lists /x, which returns 404" |
+
+`site_unreachable` and `origin_redirect` are decided when an `always_scan` page
+or `/` is scanned; the other two when the sitemaps are read. A kind is only
+resolved by a reading that could judge it: a `robots.txt` that timed out says
+nothing about `robots_disallow_all`.
 
 ### TYPO3 details (from the TYPO3 sources)
 - **Oops**: the default text of the content exception handler is
@@ -544,7 +568,7 @@ nachtwache/
 │   │   ├── fetch.rs            # reqwest wrapper (no auto-redirect, body limit, request slots)
 │   │   ├── links.rs            # link extraction and URL normalization
 │   │   ├── scrap.rs            # removing pages whose source link is gone
-│   │   ├── sitemap.rs          # sitemap, sitemap index, gzip
+│   │   ├── sitemap.rs          # sitemap, sitemap index, gzip; the daily reading
 │   │   └── robots.rs           # Sitemap: lines, Disallow: /
 │   │
 │   ├── checks/
@@ -581,7 +605,7 @@ nachtwache/
 Each checker is tested next to its code with small pieces of HTML.
 
 Dependencies: `tokio`, `axum`, `tower-http`, `reqwest` (rustls), `sqlx`
-(sqlite), `scraper`, `quick-xml`, `flate2`, `url`, `regex`, `serde`,
+(sqlite), `scraper`, `flate2`, `url`, `regex`, `serde`,
 `serde_json`, `toml`, `jiff`, `lettre`, `tracing`, `thiserror`, `anyhow`;
 `wiremock` for tests.
 

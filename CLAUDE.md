@@ -8,12 +8,13 @@ one request per site every 30–60 s, and runs each response through a set of
 checkers: HTTP errors, `noindex`, TYPO3 "Oops, an error occurred!", `t3://`
 links, PHP and WordPress error output, broken links, and more.
 
-**Status:** milestones 1 to 3 of 6 are implemented (`docs/plan.md` §8):
+**Status:** milestones 1 to 4 of 6 are implemented (`docs/plan.md` §8):
 config, database schema, API foundation (auth, errors, pagination), site
 endpoints, the crawl loop (fetching, link discovery, sources and scrapping,
-scheduling, retries and throttling) with the page endpoints, and the checkers
-with issues, tags and ignore rules. Not yet: sitemaps and site-level issues,
-the admin frontend, email.
+scheduling, retries and throttling) with the page endpoints, the checkers
+with issues, tags and ignore rules, and robots.txt, sitemaps and site-level
+issues. The backend is complete except for email. Not yet: the admin
+frontend, the email digest and pruning of resolved issues, the container image.
 The design lives in `docs/` and should be read before writing code.
 
 ## Docs

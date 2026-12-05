@@ -56,8 +56,8 @@ pub struct OpenIssue {
 #[derive(Debug, Clone, Copy)]
 pub struct SeenIssue<'a> {
     pub site_id: i64,
-    /// The page that carries the issue.
-    pub page_id: i64,
+    /// The page that carries the issue; `None` for the site as a whole.
+    pub page_id: Option<i64>,
     pub related_page_id: Option<i64>,
     pub finding: &'a Finding,
     /// The ignore rule that silences it, if any.
@@ -66,11 +66,14 @@ pub struct SeenIssue<'a> {
 
 /// A group of issues that one scan decides about as a whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scope {
+pub enum Scope<'a> {
     /// The issues about the page itself.
     Page(i64),
-    /// The issues other pages carry about their link to this page.
+    /// The issues about a link to this page, wherever they sit: on the page
+    /// with the link, or on the site if a sitemap lists the page.
     LinksTo(i64),
+    /// The issues of these kinds about the site as a whole.
+    Site { site_id: i64, kinds: &'a [&'a str] },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -178,10 +181,14 @@ pub async fn upsert(
 /// pages that carried them, once per resolved issue.
 pub async fn resolve_unseen(
     conn: &mut SqliteConnection,
-    scope: Scope,
+    scope: Scope<'_>,
     seen_ids: &[i64],
     now: UnixSeconds,
 ) -> sqlx::Result<Vec<i64>> {
+    if matches!(scope, Scope::Site { kinds: [], .. }) {
+        return Ok(Vec::new());
+    }
+
     let mut query = QueryBuilder::<Sqlite>::new("UPDATE issues SET resolved_at = ");
     query.push_bind(now).push(" WHERE resolved_at IS NULL AND ");
     match scope {
@@ -193,6 +200,17 @@ pub async fn resolve_unseen(
         }
         Scope::LinksTo(page_id) => {
             query.push("related_page_id = ").push_bind(page_id);
+        }
+        Scope::Site { site_id, kinds } => {
+            query
+                .push("site_id = ")
+                .push_bind(site_id)
+                .push(" AND page_id IS NULL AND related_page_id IS NULL AND kind IN (");
+            let mut list = query.separated(", ");
+            for kind in kinds {
+                list.push_bind(*kind);
+            }
+            query.push(")");
         }
     }
     if !seen_ids.is_empty() {

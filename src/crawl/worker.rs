@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 
 use super::CrawlerHandle;
 use super::scan::{self, ScanContext, ScanOutcome};
-use super::throttle;
+use super::{sitemap, throttle};
 use crate::db;
 use crate::db::pages::PageRow;
 use crate::time::{self, UnixSeconds};
@@ -32,6 +32,14 @@ pub async fn scan_next(
     };
     if site.stopped {
         return Ok(None);
+    }
+    // Once a day, before the first page: the sitemaps may know new pages.
+    if sitemap::is_due(&site, time::now(), ctx.rescan_after_s)
+        && db::pages::next_due(&ctx.db, site_id, time::now())
+            .await?
+            .is_some()
+    {
+        sitemap::refresh(ctx, &site).await?;
     }
     let Some(page) = db::pages::next_due(&ctx.db, site_id, time::now()).await? else {
         return Ok(None);

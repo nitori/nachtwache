@@ -294,6 +294,20 @@ pub async fn save_pace(
     Ok(())
 }
 
+/// Notes that the sitemaps of a site were just read.
+pub async fn set_sitemap_checked(
+    conn: &mut SqliteConnection,
+    id: i64,
+    now: UnixSeconds,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE sites SET sitemap_checked_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Sets or lifts the `stopped` flag. Returns whether the site exists.
 pub async fn set_stopped(
     conn: &mut SqliteConnection,

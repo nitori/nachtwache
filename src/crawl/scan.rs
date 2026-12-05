@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use scraper::Html;
+use serde_json::json;
 use sqlx::SqlitePool;
 use url::Url;
 
@@ -18,8 +19,8 @@ use crate::checks::{self, CheckSettings, PageContext};
 use crate::db;
 use crate::db::pages::{PageRow, ScanResult};
 use crate::db::sites::SiteRow;
-use crate::issues::Finding;
-use crate::issues::sync::{self, Carrier};
+use crate::issues::sync::{self, Carrier, Holder};
+use crate::issues::{Finding, kind};
 use crate::page::SourceKind;
 use crate::time::{self, UnixSeconds};
 
@@ -237,8 +238,9 @@ pub async fn scan_page(
         &rules,
     );
     link_findings.retain(|finding| check_settings.enabled(finding.kind));
-    let source_page = match (source.page_id, source.path.as_deref()) {
-        (Some(page_id), Some(path)) => Some(Carrier { page_id, path }),
+    let holder = match (source.kind, source.page_id, source.path.as_deref()) {
+        (SourceKind::Sitemap, ..) => Some(Holder::Site),
+        (_, Some(page_id), Some(path)) => Some(Holder::Page(Carrier { page_id, path })),
         _ => None,
     };
     let mut touched = sync::link_findings(
@@ -246,7 +248,7 @@ pub async fn scan_page(
         &ignore_rules,
         site.id,
         page.id,
-        source_page,
+        holder,
         &link_findings,
         now,
     )
@@ -254,6 +256,40 @@ pub async fn scan_page(
 
     touched.push(page.id);
     db::issues::refresh_page_counters(&mut tx, site.id, Some(&touched)).await?;
+
+    // What this page says about the site as a whole.
+    let mut site_findings = Vec::new();
+    let mut decided = Vec::new();
+    if page.path == "/" {
+        decided.push(kind::ORIGIN_REDIRECT);
+        if let Some(target) = &analysis.redirect_to
+            && rules.classify(target.clone()) == Target::External
+        {
+            site_findings.push(
+                Finding::warning(
+                    kind::ORIGIN_REDIRECT,
+                    format!(
+                        "The front page redirects to another origin ({target}); \
+                         the site was probably added with the wrong address"
+                    ),
+                )
+                .details(json!({ "target": target.as_str() })),
+            );
+        }
+    }
+    if page.always_scan {
+        decided.push(kind::SITE_UNREACHABLE);
+        if db::pages::seeds_unreachable(&mut tx, site.id).await? {
+            site_findings.push(Finding::error(
+                kind::SITE_UNREACHABLE,
+                "None of the always-scan pages can be reached",
+            ));
+        }
+    }
+    if !decided.is_empty() {
+        site_findings.retain(|finding| check_settings.enabled(finding.kind));
+        sync::site_findings(&mut tx, site.id, &decided, &site_findings, now).await?;
+    }
 
     tx.commit().await?;
     Ok(ScanOutcome::Finished)

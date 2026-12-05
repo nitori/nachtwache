@@ -3,8 +3,10 @@
 
 pub mod fetch;
 pub mod links;
+pub mod robots;
 pub mod scan;
 pub mod scrap;
+pub mod sitemap;
 pub mod throttle;
 pub mod worker;
 

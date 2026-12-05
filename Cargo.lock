@@ -1356,6 +1356,7 @@ dependencies = [
  "encoding_rs",
  "fastrand",
  "figment",
+ "flate2",
  "http-body-util",
  "jiff",
  "regex",

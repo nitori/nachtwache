@@ -4,7 +4,7 @@
 //! to a page, that page is scrapped, together with everything found through
 //! it. It may be found again later through another page.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sqlx::SqliteConnection;
 
@@ -63,4 +63,65 @@ pub async fn sync_children(
     }
 
     Ok(sync)
+}
+
+/// Makes the pages of a site match its sitemaps. `listed` maps each listed
+/// path to the sitemap it is in.
+///
+/// - A listed path that is new to the site becomes a page with the sitemap as
+///   its source, up to the site's `max_pages`.
+/// - `in_sitemap` is set on every listed page, however it was found.
+/// - With `complete` (every sitemap file was read), the flag is cleared on
+///   pages that are no longer listed, and those that were only known from a
+///   sitemap are deleted. Otherwise nothing is taken away.
+pub async fn sync_sitemap(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    max_pages: i64,
+    listed: &BTreeMap<String, String>,
+    complete: bool,
+    now: UnixSeconds,
+) -> sqlx::Result<ChildSync> {
+    let mut sync = ChildSync::default();
+
+    if complete {
+        db::pages::clear_in_sitemap(conn, site_id).await?;
+    }
+    let mut unknown = mark_listed(conn, site_id, listed).await?;
+    if complete {
+        sync.removed = db::pages::delete_unlisted_sitemap_pages(conn, site_id).await?;
+        if sync.removed > 0 {
+            // A listed page can have been found through one that just went.
+            unknown = mark_listed(conn, site_id, listed).await?;
+        }
+    }
+
+    // Deleting first makes room under the cap for what is listed now.
+    let mut total = db::pages::count(conn, site_id).await?;
+    for (path, sitemap_url) in unknown {
+        if total >= max_pages {
+            break;
+        }
+        db::pages::insert_from_sitemap(conn, site_id, path, sitemap_url, now).await?;
+        sync.added += 1;
+        total += 1;
+    }
+
+    Ok(sync)
+}
+
+/// Sets `in_sitemap` on the listed pages that exist and returns the listed
+/// paths that are not pages yet, each with its sitemap.
+async fn mark_listed<'a>(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    listed: &'a BTreeMap<String, String>,
+) -> sqlx::Result<Vec<(&'a String, &'a String)>> {
+    let mut unknown = Vec::new();
+    for (path, sitemap_url) in listed {
+        if !db::pages::mark_in_sitemap(conn, site_id, path).await? {
+            unknown.push((path, sitemap_url));
+        }
+    }
+    Ok(unknown)
 }

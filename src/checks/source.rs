@@ -31,10 +31,12 @@ pub fn findings(
     rules: &UrlRules,
 ) -> Vec<Finding> {
     let leads = match source_kind {
-        SourceKind::Link => "Links",
-        SourceKind::Redirect => "Redirects",
-        // Seeds have no source; sitemaps are not pages.
-        SourceKind::Seed | SourceKind::Sitemap => return Vec::new(),
+        SourceKind::Link => "Links to",
+        SourceKind::Redirect => "Redirects to",
+        // Not a page: these findings are about the site as a whole.
+        SourceKind::Sitemap => "The sitemap lists",
+        // Seeds have no source.
+        SourceKind::Seed => return Vec::new(),
     };
     let path = target.path;
     let mut findings = Vec::new();
@@ -47,7 +49,7 @@ pub fn findings(
         findings.push(
             Finding::error(
                 kind::BROKEN_LINK,
-                format!("{leads} to {path}, which returns {status}"),
+                format!("{leads} {path}, which returns {status}"),
             )
             .details(json!({
                 "target": path,
@@ -59,13 +61,13 @@ pub fn findings(
 
     // The next two are about how a link is written. A redirect chain is
     // visible on the redirecting pages themselves.
-    if source_kind == SourceKind::Link {
+    if source_kind != SourceKind::Redirect {
         if let (Some(status), Some(redirect_to)) = (target.status, target.redirect_to) {
             let redirects_to = site_path(redirect_to, rules);
             findings.push(
                 Finding::warning(
                     kind::LINK_TO_REDIRECT,
-                    format!("Links to {path}, which redirects to {redirects_to}"),
+                    format!("{leads} {path}, which redirects to {redirects_to}"),
                 )
                 .details(json!({
                     "link": path,
@@ -83,7 +85,7 @@ pub fn findings(
             findings.push(
                 Finding::warning(
                     kind::LINK_NOT_CANONICAL,
-                    format!("Links to {path}, whose canonical URL is {canonical}"),
+                    format!("{leads} {path}, whose canonical URL is {canonical}"),
                 )
                 .details(json!({
                     "link": path,
@@ -221,9 +223,26 @@ mod tests {
     }
 
     #[test]
-    fn seeds_and_sitemap_entries_have_no_source_page() {
-        for kind in [SourceKind::Seed, SourceKind::Sitemap] {
-            assert!(findings(kind, &target(404), &rules()).is_empty());
-        }
+    fn seeds_have_no_source() {
+        assert!(findings(SourceKind::Seed, &target(404), &rules()).is_empty());
+    }
+
+    #[test]
+    fn a_sitemap_entry_is_judged_like_a_link() {
+        let found = findings(SourceKind::Sitemap, &target(404), &rules());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, kind::BROKEN_LINK);
+        assert_eq!(
+            found[0].message,
+            "The sitemap lists /ziel, which returns 404"
+        );
+
+        let to = url("/ziel/");
+        let redirecting = ScannedTarget {
+            redirect_to: Some(&to),
+            ..target(301)
+        };
+        let found = findings(SourceKind::Sitemap, &redirecting, &rules());
+        assert_eq!(found[0].kind, kind::LINK_TO_REDIRECT);
     }
 }

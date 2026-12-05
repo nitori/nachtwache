@@ -408,6 +408,83 @@ pub async fn insert_found(
     Ok(result.rows_affected() > 0)
 }
 
+// --- sitemaps -----------------------------------------------------------------
+
+/// Forgets which pages of a site are listed in its sitemaps.
+pub async fn clear_in_sitemap(conn: &mut SqliteConnection, site_id: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE pages SET in_sitemap = 0 WHERE site_id = ? AND in_sitemap = 1")
+        .bind(site_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Marks a known page as listed in a sitemap. Returns whether the page exists.
+pub async fn mark_in_sitemap(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    path: &str,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query("UPDATE pages SET in_sitemap = 1 WHERE site_id = ? AND path = ?")
+        .bind(site_id)
+        .bind(path)
+        .execute(conn)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Adds a page that is only known from a sitemap, due at once.
+pub async fn insert_from_sitemap(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    path: &str,
+    sitemap_url: &str,
+    now: UnixSeconds,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO pages (site_id, path, source_kind, source_url, in_sitemap,
+                            discovered_at, next_scan_at)
+         VALUES (?, ?, 'sitemap', ?, 1, ?, ?)",
+    )
+    .bind(site_id)
+    .bind(path)
+    .bind(sitemap_url)
+    .bind(now)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Deletes the pages that are only known from a sitemap and no longer listed,
+/// with everything found through them. Returns how many were listed pages.
+pub async fn delete_unlisted_sitemap_pages(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+) -> sqlx::Result<u64> {
+    let result = sqlx::query(
+        "DELETE FROM pages WHERE site_id = ? AND source_kind = 'sitemap' AND in_sitemap = 0",
+    )
+    .bind(site_id)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Whether none of the `always_scan` pages of a site could be reached: each
+/// one's last finished scan ended without a response.
+pub async fn seeds_unreachable(conn: &mut SqliteConnection, site_id: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) > 0
+            AND COUNT(*) = SUM(last_scanned_at IS NOT NULL AND fetch_error IS NOT NULL
+                               AND attempt = 0)
+           FROM pages WHERE site_id = ? AND always_scan = 1",
+    )
+    .bind(site_id)
+    .fetch_one(conn)
+    .await
+}
+
 /// Deletes pages. Everything found through them goes with them (the foreign
 /// key cascades), and so do their issues.
 pub async fn delete_many(conn: &mut SqliteConnection, page_ids: &[i64]) -> sqlx::Result<u64> {

@@ -15,7 +15,7 @@ use tokio::net::TcpListener;
 pub struct Reply {
     pub status: u16,
     pub content_type: &'static str,
-    pub body: String,
+    pub body: Vec<u8>,
     pub headers: Vec<(&'static str, String)>,
 }
 
@@ -23,9 +23,10 @@ impl Reply {
     pub fn status(status: u16) -> Self {
         Self {
             status,
-            content_type: "text/html; charset=utf-8",
-            body: format!("<title>Status {status}</title>"),
-            headers: Vec::new(),
+            ..Self::file(
+                "text/html; charset=utf-8",
+                &format!("<title>Status {status}</title>"),
+            )
         }
     }
 
@@ -39,10 +40,15 @@ impl Reply {
     }
 
     pub fn file(content_type: &'static str, body: &str) -> Self {
+        Self::bytes(content_type, body.as_bytes().to_vec())
+    }
+
+    /// A file that is not text, e.g. a gzipped sitemap.
+    pub fn bytes(content_type: &'static str, body: Vec<u8>) -> Self {
         Self {
             status: 200,
             content_type,
-            body: body.to_owned(),
+            body,
             headers: Vec::new(),
         }
     }
@@ -107,6 +113,14 @@ impl FixtureSite {
     /// All requests so far, as path + query.
     pub fn requests(&self) -> Vec<String> {
         self.lock().requests.clone()
+    }
+
+    /// The requests for pages: all but those for `robots.txt` and sitemaps.
+    pub fn page_requests(&self) -> Vec<String> {
+        self.requests()
+            .into_iter()
+            .filter(|path| path != "/robots.txt" && !path.starts_with("/sitemap"))
+            .collect()
     }
 
     pub fn request_count(&self, path: &str) -> usize {
