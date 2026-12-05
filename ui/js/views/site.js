@@ -1,7 +1,7 @@
 // One site: its state and controls on top, its tabs below.
 
 import { api } from '../api.js';
-import { badge, button, fill, h, run, time } from '../util.js';
+import { badge, button, clip, fill, h, run, time } from '../util.js';
 import { ignoreRulesTab } from './ignore-rules.js';
 import { issuesTab, issueSummary } from './issues.js';
 import { pageDetail } from './page.js';
@@ -83,7 +83,7 @@ export async function siteView(context, id, tab, pageId) {
         fact('Retrying', crawl.pages_retrying),
         fact('Errors', count(site.issues.errors, 'error')),
         fact('Warnings', count(site.issues.warnings, 'warning')),
-        fact('Fetching', crawl.current_page ? h('code', null, crawl.current_page) : '–'),
+        fact('Fetching', crawl.current_page ? clip(h('code', null, crawl.current_page)) : '–'),
         fact('Last scan', time(crawl.last_scan_at)),
         fact('Next due', time(crawl.next_due_at)),
         fact('Pause between requests', `${crawl.interval_s} s`),

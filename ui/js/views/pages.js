@@ -2,7 +2,7 @@
 
 import { api } from '../api.js';
 import { filterBar, pagedTable } from '../list.js';
-import { badge, debounce, fill, h, select, tag, time } from '../util.js';
+import { badge, clip, debounce, fill, h, select, tag, time } from '../util.js';
 
 export async function pagesTab(site) {
   let selectedTag = null;
@@ -78,9 +78,10 @@ export function pageColumns(site, severities = () => ({})) {
   return [
     {
       title: 'Path',
+      class: 'path',
       cell: (page) => [
-        h('a', { href: `#/sites/${site.id}/pages/${page.id}` }, page.path),
-        page.title && h('div', { class: 'muted small' }, page.title),
+        clip(h('a', { href: `#/sites/${site.id}/pages/${page.id}` }, page.path)),
+        page.title && h('div', { class: 'muted small' }, clip(h('span', null, page.title))),
       ],
     },
     { title: 'State', cell: (page) => badge(page.state, `state-${page.state}`) },

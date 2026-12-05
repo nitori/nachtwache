@@ -151,10 +151,37 @@ main {
   gap: 1rem;
 }
 
+/* The title and the address: may shrink, and a long address breaks anywhere. */
+.head > :first-child {
+  flex: 1 1 20rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
+}
+
+/* One line, cut off with "…" (`clip()` in util.js). */
+.clip {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.head h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.head h2 .clip {
+  min-width: 0;
 }
 
 .facts {
@@ -167,6 +194,10 @@ main {
 .facts dt {
   color: var(--muted);
   font-size: 0.8rem;
+}
+
+.facts > div {
+  min-width: 0;
 }
 
 .facts dd {
@@ -271,6 +302,29 @@ td.actions button + button {
 td a,
 td code {
   overflow-wrap: break-word;
+}
+
+/*
+ * The column of paths takes the room the other columns leave, and what is
+ * in it is cut to that width. A cell is otherwise as wide as its content.
+ */
+th.path {
+  min-width: 12rem;
+}
+
+td.path {
+  width: 45%;
+  max-width: 0;
+}
+
+td.path .clip {
+  display: block;
+}
+
+/* An issue's message may quote a long address. */
+td .message {
+  min-width: 16rem;
+  overflow-wrap: anywhere;
 }
 
 .pager {

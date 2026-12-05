@@ -3,7 +3,7 @@
 
 import { api } from '../api.js';
 import { pagedTable } from '../list.js';
-import { badge, button, fill, h, run, tag, time } from '../util.js';
+import { badge, button, clip, fill, h, run, tag, time } from '../util.js';
 import { issueColumns } from './issues.js';
 import { pageColumns, status } from './pages.js';
 
@@ -39,7 +39,7 @@ export async function pageDetail(site, pageId, refreshSite) {
         h(
           'div',
           null,
-          h('h2', null, h('code', null, page.path), ' ', badge(page.state, `state-${page.state}`)),
+          h('h2', null, clip(h('code', null, page.path)), badge(page.state, `state-${page.state}`)),
           h('a', { href: page.url, target: '_blank', rel: 'noopener noreferrer' }, page.url),
         ),
         h('div', { class: 'actions' }, button('Scan again now', rescan, 'primary'), button('Reload', reload)),
@@ -55,7 +55,7 @@ export async function pageDetail(site, pageId, refreshSite) {
         fact('Indexable', page.indexable == null ? '–' : page.indexable ? 'yes' : 'no'),
         fact('In sitemap', page.in_sitemap ? 'yes' : 'no'),
         fact('Always scanned', page.always_scan ? 'yes' : 'no'),
-        page.redirect_to && fact('Redirects to', h('code', null, page.redirect_to)),
+        page.redirect_to && fact('Redirects to', clip(h('code', null, page.redirect_to))),
         fact('Found', source(site, page.source)),
         fact('Discovered', time(page.discovered_at)),
         fact('Last scanned', time(page.last_scanned_at)),
@@ -100,11 +100,11 @@ function source(site, from) {
     case 'seed':
       return 'always-scan list';
     case 'sitemap':
-      return ['sitemap ', h('code', null, from.url ?? '')];
+      return ['sitemap ', clip(h('code', null, from.url ?? ''))];
     default:
       return [
         from.kind === 'redirect' ? 'redirect from ' : 'link on ',
-        h('a', { href: `#/sites/${site.id}/pages/${from.page_id}` }, from.path),
+        clip(h('a', { href: `#/sites/${site.id}/pages/${from.page_id}` }, from.path)),
       ];
   }
 }

@@ -2,7 +2,7 @@
 
 import { api } from '../api.js';
 import { filterBar, pagedTable } from '../list.js';
-import { badge, button, h, run, select, time } from '../util.js';
+import { badge, button, clip, h, run, select, time } from '../util.js';
 
 /**
  * Kinds a page can have several issues of: one per link target, one per
@@ -52,15 +52,16 @@ export function issueColumns({ site, siteNames, showPage = true, onChange }) {
     { title: 'Kind', class: 'nowrap', cell: (issue) => h('code', null, issue.kind) },
     showPage && {
       title: 'Page',
+      class: 'path',
       cell: (issue) =>
         issue.page
-          ? h('a', { href: `#/sites/${issue.site_id}/pages/${issue.page.id}` }, issue.page.path)
+          ? clip(h('a', { href: `#/sites/${issue.site_id}/pages/${issue.page.id}` }, issue.page.path))
           : h('span', { class: 'muted' }, 'whole site'),
     },
     {
       title: 'Message',
       cell: (issue) => [
-        issue.message,
+        h('div', { class: 'message' }, issue.message),
         Object.keys(issue.details).length > 0 &&
           h(
             'details',

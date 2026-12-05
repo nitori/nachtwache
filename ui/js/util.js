@@ -61,6 +61,16 @@ export function tag(name, severity) {
   return badge(name, name === 'ok' ? 'ok' : (severity ?? 'tag'));
 }
 
+/**
+ * Keeps an element on one line, cut off with "…" where it gets too long.
+ * The whole text is its tooltip.
+ */
+export function clip(el) {
+  el.classList.add('clip');
+  el.title = el.textContent;
+  return el;
+}
+
 export function button(label, onclick, kind = '') {
   return h('button', { type: 'button', class: kind, onclick }, label);
 }
