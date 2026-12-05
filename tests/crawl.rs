@@ -502,6 +502,44 @@ async fn an_explicit_page_rescan_goes_first() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn the_listed_pages_are_rescanned_first() {
+    let crawl = Crawl::new().await;
+    crawl
+        .web
+        .page("/", "Start", &["/a/", "/b/", "/news/1/", "/news/2/"]);
+    for path in ["/a/", "/b/", "/news/1/", "/news/2/"] {
+        crawl.web.page(path, path, &[]);
+    }
+    crawl.run().await;
+    crawl.next_day().await;
+
+    // The filters of the list say which pages; paging does not.
+    let (status, body) = crawl
+        .app
+        .post_empty(&crawl.url("/pages/rescan?q=/news/&limit=1"))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["pages"], 2);
+    assert_eq!(
+        crawl.run().await,
+        ["/news/1/", "/news/2/", "/", "/a/", "/b/"]
+    );
+
+    let (status, body) = crawl
+        .app
+        .post_empty(&crawl.url("/pages/rescan?q=/nichts/"))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["pages"], 0);
+
+    let (status, _) = crawl
+        .app
+        .post_empty(&crawl.url("/pages/rescan?status=kaputt"))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
 // --- page endpoints -------------------------------------------------------
 
 #[tokio::test]

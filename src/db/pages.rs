@@ -340,6 +340,21 @@ pub async fn request_scan(pool: &SqlitePool, site_id: i64, page_id: i64) -> sqlx
     Ok(result.rows_affected() > 0)
 }
 
+/// Makes the pages a filter matches due ahead of everything else. Returns
+/// how many there are.
+pub async fn request_scan_of(
+    pool: &SqlitePool,
+    site_id: i64,
+    filter: &PageFilter,
+) -> sqlx::Result<u64> {
+    let mut query = QueryBuilder::<Sqlite>::new("UPDATE pages SET next_scan_at = ");
+    query.push_bind(SCAN_NOW);
+    query.push(", attempt = 0 WHERE id IN (SELECT p.id FROM page_overview p");
+    push_filter(&mut query, site_id, filter);
+    query.push(")");
+    Ok(query.build().execute(pool).await?.rows_affected())
+}
+
 // --- scan results -----------------------------------------------------------
 
 /// Records a temporary fault: the page keeps its last good result (title,

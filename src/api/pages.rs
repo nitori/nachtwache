@@ -24,6 +24,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/sites/{site_id}/tags", get(tags))
         .route("/sites/{site_id}/pages", get(list))
+        .route("/sites/{site_id}/pages/rescan", post(rescan_listed))
         .route("/sites/{site_id}/pages/{page_id}", get(show))
         .route("/sites/{site_id}/pages/{page_id}/rescan", post(rescan))
 }
@@ -251,20 +252,7 @@ async fn list(
     require_site(&state, site_id).await?;
 
     let fetching = state.crawler.fetching_page_ids();
-    let tags: Vec<String> = query.all("tag").into_iter().map(str::to_owned).collect();
-    let filter = PageFilter {
-        has_issues: query.bool("has_issues")?,
-        files: parse_files(query.one("files"), &tags)?,
-        tags,
-        severities: query.parsed_all("severity")?,
-        states: query.parsed_all("state")?,
-        fetching: fetching.clone(),
-        status: parse_status(query.one("status"))?,
-        in_sitemap: query.bool("in_sitemap")?,
-        source_page_id: parse_id("source_page_id", query.one("source_page_id"))?,
-        search: query.one("q").map(str::to_owned),
-        sort: parse_sort(query.one("sort"))?,
-    };
+    let filter = page_filter(&query, fetching.clone())?;
 
     let (rows, total) =
         db::pages::list_overview(&state.db, site_id, &filter, query.limit, query.offset).await?;
@@ -273,6 +261,45 @@ async fn list(
         .map(|row| PageResponse::new(row, fetching.contains(&row.page.id)))
         .collect();
     Ok(Json(query.envelope(items, total)))
+}
+
+/// The filters of the page list, as the query names them. `fetching` are the
+/// ids of the pages being fetched right now.
+fn page_filter(query: &ListQuery, fetching: Vec<i64>) -> ApiResult<PageFilter> {
+    let tags: Vec<String> = query.all("tag").into_iter().map(str::to_owned).collect();
+    Ok(PageFilter {
+        has_issues: query.bool("has_issues")?,
+        files: parse_files(query.one("files"), &tags)?,
+        tags,
+        severities: query.parsed_all("severity")?,
+        states: query.parsed_all("state")?,
+        fetching,
+        status: parse_status(query.one("status"))?,
+        in_sitemap: query.bool("in_sitemap")?,
+        source_page_id: parse_id("source_page_id", query.one("source_page_id"))?,
+        search: query.one("q").map(str::to_owned),
+        sort: parse_sort(query.one("sort"))?,
+    })
+}
+
+/// How many pages a rescan was requested for.
+#[derive(Debug, Serialize)]
+struct RescanListed {
+    pages: u64,
+}
+
+/// `POST /sites/{site_id}/pages/rescan`: scan the pages next that the list
+/// shows for the same filters, on all of its pages.
+async fn rescan_listed(
+    State(state): State<AppState>,
+    ApiPath(site_id): ApiPath<i64>,
+    query: ListQuery,
+) -> ApiResult<(StatusCode, Json<RescanListed>)> {
+    require_site(&state, site_id).await?;
+    let filter = page_filter(&query, state.crawler.fetching_page_ids())?;
+    let pages = db::pages::request_scan_of(&state.db, site_id, &filter).await?;
+    state.crawler.wake();
+    Ok((StatusCode::ACCEPTED, Json(RescanListed { pages })))
 }
 
 /// Linked files (PDFs, downloads) are left out of the list unless asked for:

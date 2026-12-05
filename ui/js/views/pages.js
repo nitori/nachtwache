@@ -2,7 +2,7 @@
 
 import { api } from '../api.js';
 import { filterBar, pagedTable } from '../list.js';
-import { badge, clip, debounce, fill, h, select, tag, time } from '../util.js';
+import { badge, button, clip, debounce, fill, h, run, select, tag, time, toast } from '../util.js';
 
 export async function pagesTab(site) {
   let selectedTag = null;
@@ -48,27 +48,51 @@ export async function pagesTab(site) {
   // Before the table, which colours its tags by what the bar knows.
   await drawTags();
 
+  // A chosen tag says which pages to show; the toggle would only get in its way.
+  const filters = () => ({
+    tag: selectedTag,
+    has_issues: !selectedTag && onlyIssues.checked ? 'true' : '',
+    state: state.value,
+    q: search.value.trim(),
+  });
+
+  /** How many pages the filters match, on all pages of the list. */
+  let listed = 0;
+  const rescanButton = button('Rescan listed', rescanListed);
+  rescanButton.title = 'Scans every page the filters match again, before all others';
+
   const table = pagedTable({
     path: `/sites/${site.id}/pages`,
-    // A chosen tag says which pages to show; the toggle would only get in its way.
-    params: () => ({
-      tag: selectedTag,
-      has_issues: !selectedTag && onlyIssues.checked ? 'true' : '',
-      state: state.value,
-      q: search.value.trim(),
-      sort: selectedTag || !onlyIssues.checked ? 'path' : '-open_errors',
-    }),
+    params: () => ({ ...filters(), sort: selectedTag || !onlyIssues.checked ? 'path' : '-open_errors' }),
     empty: 'No pages match. Untick "only pages with issues" to see all pages.',
-    // Counts change with every scan: keep the bar in step with the table.
-    onLoad: () => drawTags().catch(() => {}),
+    onLoad: (data) => {
+      listed = data.total;
+      rescanButton.disabled = listed === 0;
+      // Counts change with every scan: keep the bar in step with the table.
+      drawTags().catch(() => {});
+    },
     columns: pageColumns(site, () => severities),
   });
+
+  async function rescanListed() {
+    // The same filters as the list, so it is the listed pages and no others.
+    const chosen = filters();
+    if (!confirm(`Scan the ${listed} listed ${listed === 1 ? 'page' : 'pages'} again now, before all others?`)) return;
+    let pages = 0;
+    const done = await run(async () => {
+      ({ pages } = await api.post(`/sites/${site.id}/pages/rescan`, undefined, chosen));
+    });
+    if (done) {
+      toast(`${pages} ${pages === 1 ? 'page is' : 'pages are'} scanned next.`);
+      table.refresh();
+    }
+  }
 
   return h(
     'div',
     null,
     tagBar,
-    filterBar(search, state, h('label', { class: 'check' }, onlyIssues, ' only pages with issues')),
+    filterBar(search, state, h('label', { class: 'check' }, onlyIssues, ' only pages with issues'), rescanButton),
     table.el,
   );
 }

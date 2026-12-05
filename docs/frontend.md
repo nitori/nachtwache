@@ -108,7 +108,10 @@ Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is need
 - Tag bar from `GET /sites/{id}/tags` with counts; clicking a tag filters.
 - Toggle "only pages with issues" (on by default).
 - Table: path, state, status, tags, last scanned. Search by path.
-- Uses `GET /sites/{id}/pages`.
+- Button **Rescan listed**: scans every page the current filters match again
+  (all of them, not only the ones on screen), after a confirmation that names
+  the number.
+- Uses `GET /sites/{id}/pages`, `POST /sites/{id}/pages/rescan`.
 
 ### Page (`#/sites/{id}/pages/{page_id}`)
 - Last result: status, redirect target, title, indexable, in sitemap, response time.

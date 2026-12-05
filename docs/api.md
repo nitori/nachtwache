@@ -70,6 +70,7 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
 |        | **Inside a site**                       |                                                 |
 | GET    | `/sites/{site_id}/pages`                | Pages, filterable by tag, state, status, …      |
 | GET    | `/sites/{site_id}/pages/{page_id}`      | One page with its issues and source             |
+| POST   | `/sites/{site_id}/pages/rescan`         | Scan the pages a filter matches again now       |
 | POST   | `/sites/{site_id}/pages/{page_id}/rescan` | Scan one page again now                       |
 | GET    | `/sites/{site_id}/tags`                 | Tags with page counts                           |
 | GET    | `/sites/{site_id}/issues`               | Issues of the site                              |
@@ -295,6 +296,18 @@ The page object plus:
 `children_count` is the number of pages found through this page
 (list: `/sites/{site_id}/pages?source_page_id={page_id}`).
 The page's issues are at `/sites/{site_id}/issues?page_id={page_id}`.
+
+### `POST /sites/{site_id}/pages/rescan`
+Makes every page due now, ahead of everything else, that
+`GET /sites/{site_id}/pages` lists for the same query parameters (`tag`,
+`has_issues`, `state`, `status`, `q`, …). For "I fixed all of these, check
+again".
+
+- `limit`, `offset` and `sort` play no part: all matching pages are meant,
+  not one page of the list.
+- Without a filter it is the pages the list shows by default, so without
+  linked files.
+- Returns `202` with `{ "pages": 14 }`, the number of pages it made due.
 
 ### `POST /sites/{site_id}/pages/{page_id}/rescan`
 Makes the page due now, ahead of everything else. For "I fixed it, check
