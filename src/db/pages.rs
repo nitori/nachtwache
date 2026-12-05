@@ -120,6 +120,8 @@ pub struct PageSource {
 pub struct ChildPage {
     pub id: i64,
     pub path: String,
+    #[sqlx(try_from = "String")]
+    pub source_kind: SourceKind,
 }
 
 /// What a finished scan learned about a page.
@@ -435,10 +437,24 @@ pub async fn source_of(
 
 /// The pages that were found through the given page.
 pub async fn children(conn: &mut SqliteConnection, page_id: i64) -> sqlx::Result<Vec<ChildPage>> {
-    sqlx::query_as("SELECT id, path FROM pages WHERE source_page_id = ? ORDER BY path")
+    sqlx::query_as("SELECT id, path, source_kind FROM pages WHERE source_page_id = ? ORDER BY path")
         .bind(page_id)
         .fetch_all(conn)
         .await
+}
+
+/// Changes how the source of a page leads to it.
+pub async fn set_source_kind(
+    conn: &mut SqliteConnection,
+    page_id: i64,
+    kind: SourceKind,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE pages SET source_kind = ? WHERE id = ?")
+        .bind(kind.as_str())
+        .bind(page_id)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// Number of pages of a site.

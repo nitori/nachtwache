@@ -67,6 +67,9 @@ async fn create_reduces_the_url_to_its_origin() {
         .as_array()
         .unwrap();
     assert!(ignored.contains(&json!("utm_source")), "{ignored:?}");
+    // And with the usual pagination wrappers.
+    let selectors = site["settings"]["pagination_selectors"].as_array().unwrap();
+    assert!(selectors.contains(&json!(".pagination")), "{selectors:?}");
     assert!(site["created_at"].as_str().unwrap().ends_with('Z'));
 }
 
@@ -151,6 +154,7 @@ async fn invalid_input_is_reported_per_field() {
                 "settings": {
                     "interval_min_s": -1,
                     "exclude_patterns": ["(unclosed"],
+                    "pagination_selectors": ["ul["],
                     "notify_emails": ["nope"]
                 }
             }),
@@ -166,6 +170,7 @@ async fn invalid_input_is_reported_per_field() {
         "always_scan",
         "settings.interval_min_s",
         "settings.exclude_patterns",
+        "settings.pagination_selectors",
         "settings.notify_emails",
     ] {
         assert!(fields.contains_key(field), "missing `{field}` in {body}");

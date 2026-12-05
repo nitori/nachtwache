@@ -4,10 +4,10 @@
 //! what counts as "the same page", so everything that stores or compares
 //! paths goes through [`UrlRules`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use regex::Regex;
-use scraper::Html;
+use scraper::{ElementRef, Html, Selector};
 use url::Url;
 
 use crate::html::selector;
@@ -15,8 +15,9 @@ use crate::site::SiteSettings;
 
 const MAX_TITLE_CHARS: usize = 300;
 
-/// The URL rules of one site: its origin, the query parameters that don't
-/// make a different page, and the patterns that are not crawled.
+/// The link rules of one site: its origin, the query parameters that don't
+/// make a different page, the patterns that are not crawled, and where its
+/// paginations are.
 #[derive(Debug, Clone)]
 pub struct UrlRules {
     origin: Url,
@@ -24,6 +25,8 @@ pub struct UrlRules {
     ignored_params: Vec<NamePattern>,
     canonical_ignored_params: Vec<NamePattern>,
     excluded: Vec<Regex>,
+    /// Wrappers whose links lead to the other pages of a list.
+    pagination: Vec<Selector>,
 }
 
 /// A pattern for the name of a query parameter (`ignore_query_params`,
@@ -94,6 +97,11 @@ impl UrlRules {
                 .exclude_patterns
                 .iter()
                 .filter_map(|p| Regex::new(p).ok())
+                .collect(),
+            pagination: settings
+                .pagination_selectors
+                .iter()
+                .filter_map(|s| Selector::parse(s).ok())
                 .collect(),
         })
     }
@@ -196,7 +204,14 @@ pub struct PageLinks {
     pub title: Option<String>,
     /// Paths of the site's own pages this page links to, without itself.
     pub internal: BTreeSet<String>,
+    /// Paths that are only linked inside a pagination: the other pages of a
+    /// list. In the order of the document, each once, none of `internal`.
+    pub pagination: Vec<String>,
 }
+
+/// How many pagination links of a page are followed. With the page itself
+/// that makes three pages of a list.
+pub const MAX_PAGINATION_LINKS: usize = 2;
 
 /// Extracts the title and the internal links of an HTML document.
 ///
@@ -209,7 +224,20 @@ pub fn extract(document: &Html, page_url: &Url, rules: &UrlRules) -> PageLinks {
         _ => None,
     };
 
+    let wrappers: HashSet<_> = rules
+        .pagination
+        .iter()
+        .flat_map(|selector| document.select(selector))
+        .map(|wrapper| wrapper.id())
+        .collect();
+    let in_pagination = |anchor: &ElementRef<'_>| {
+        !wrappers.is_empty()
+            && (wrappers.contains(&anchor.id())
+                || anchor.ancestors().any(|node| wrappers.contains(&node.id())))
+    };
+
     let mut internal = BTreeSet::new();
+    let mut pagination = Vec::new();
     for anchor in document.select(selector("a[href], area[href]")) {
         let Some(href) = anchor.value().attr("href") else {
             continue;
@@ -217,13 +245,22 @@ pub fn extract(document: &Html, page_url: &Url, rules: &UrlRules) -> PageLinks {
         if let Target::Internal(path) = rules.resolve(&base, href)
             && Some(&path) != own_path.as_ref()
         {
-            internal.insert(path);
+            if in_pagination(&anchor) {
+                if !pagination.contains(&path) {
+                    pagination.push(path);
+                }
+            } else {
+                internal.insert(path);
+            }
         }
     }
+    // A page that is also linked like any other is not just a page of a list.
+    pagination.retain(|path| !internal.contains(path));
 
     PageLinks {
         title: title(document),
         internal,
+        pagination,
     }
 }
 
@@ -401,6 +438,70 @@ mod tests {
         let links = extract_from("<p>nichts</p>", &rules());
         assert_eq!(links, PageLinks::default());
         assert_eq!(extract_from("<title> </title>", &rules()).title, None);
+    }
+
+    #[test]
+    fn links_in_a_pagination_are_kept_apart() {
+        // Drawn twice, above and below the list, as many lists do.
+        let pager = r#"<ul class="pagination">
+                <li class="active"><a href="/produkte/">1</a></li>
+                <li><a href="/produkte/seite/2">2</a></li>
+                <li><a href="/produkte/seite/3">3</a></li>
+                <li><a href="/produkte/seite/9">9</a></li>
+                <li><a href="/produkte/seite/2">weiter</a></li>
+                <li><a href="/kontakt/">Kontakt</a></li>
+            </ul>"#;
+        let html = format!(
+            r#"<html><body>{pager}
+                <a href="/produkte/alpha/">Alpha</a>
+                <a href="/kontakt/">Kontakt</a>
+                {pager}</body></html>"#
+        );
+        let links = extract_from(&html, &rules());
+
+        // In the order of the document, each once, without the page itself.
+        assert_eq!(
+            links.pagination,
+            [
+                "/produkte/seite/2",
+                "/produkte/seite/3",
+                "/produkte/seite/9"
+            ]
+        );
+        // A page that is also linked outside is an ordinary link.
+        assert_eq!(
+            links.internal,
+            BTreeSet::from(["/produkte/alpha/".to_owned(), "/kontakt/".to_owned()])
+        );
+    }
+
+    #[test]
+    fn the_sites_selectors_say_what_a_pagination_is() {
+        let html = r#"<html><body>
+            <nav class="seiten"><ol><li><a href="/a/2">2</a></li></ol></nav>
+            <a class="seite" href="/a/3">3</a>
+            <ul class="pagination"><li><a href="/a/4">4</a></li></ul>
+            </body></html>"#;
+
+        // The wrapper may be any ancestor, or the link itself.
+        let settings = SiteSettings {
+            pagination_selectors: vec!["nav.seiten > ol".into(), "a.seite".into()],
+            ..SiteSettings::default()
+        };
+        let r = UrlRules::new("https://www.example.org", &settings).unwrap();
+        let links = extract_from(html, &r);
+        assert_eq!(links.pagination, ["/a/2", "/a/3"]);
+        assert_eq!(links.internal, BTreeSet::from(["/a/4".to_owned()]));
+
+        // Without selectors every link is an ordinary one.
+        let settings = SiteSettings {
+            pagination_selectors: Vec::new(),
+            ..SiteSettings::default()
+        };
+        let r = UrlRules::new("https://www.example.org", &settings).unwrap();
+        let links = extract_from(html, &r);
+        assert!(links.pagination.is_empty());
+        assert_eq!(links.internal.len(), 3);
     }
 
     #[test]

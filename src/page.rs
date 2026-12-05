@@ -12,6 +12,10 @@ pub enum SourceKind {
     Seed,
     /// Linked from its source page.
     Link,
+    /// Linked from its source page, but only inside a pagination: it is
+    /// another page of the same list. Such a page does not follow the
+    /// pagination any further.
+    Pagination,
     /// Its source page redirects to it.
     Redirect,
     /// Listed in a sitemap.
@@ -23,6 +27,7 @@ impl SourceKind {
         match self {
             Self::Seed => "seed",
             Self::Link => "link",
+            Self::Pagination => "pagination",
             Self::Redirect => "redirect",
             Self::Sitemap => "sitemap",
         }
@@ -33,10 +38,16 @@ impl TryFrom<String> for SourceKind {
     type Error = String;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        [Self::Seed, Self::Link, Self::Redirect, Self::Sitemap]
-            .into_iter()
-            .find(|kind| kind.as_str() == value)
-            .ok_or_else(|| format!("unknown source kind `{value}`"))
+        [
+            Self::Seed,
+            Self::Link,
+            Self::Pagination,
+            Self::Redirect,
+            Self::Sitemap,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == value)
+        .ok_or_else(|| format!("unknown source kind `{value}`"))
     }
 }
 

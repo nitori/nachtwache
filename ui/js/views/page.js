@@ -103,7 +103,7 @@ function source(site, from) {
       return ['sitemap ', clip(h('code', null, from.url ?? ''))];
     default:
       return [
-        from.kind === 'redirect' ? 'redirect from ' : 'link on ',
+        { redirect: 'redirect from ', pagination: 'pagination on ' }[from.kind] ?? 'link on ',
         clip(h('a', { href: `#/sites/${site.id}/pages/${from.page_id}` }, from.path)),
       ];
   }

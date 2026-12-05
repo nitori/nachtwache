@@ -4,7 +4,7 @@
 //! to a page, that page is scrapped, together with everything found through
 //! it. It may be found again later through another page.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sqlx::SqliteConnection;
 
@@ -28,23 +28,28 @@ pub struct ChildSync {
 ///   source, up to the site's `max_pages`.
 /// - A path that is already known keeps its record and its source.
 /// - A page that has this page as its source but is not in `found` is deleted.
+/// - A page that has this page as its source gets the kind it is found with
+///   now: a link may have moved into a pagination or out of one.
 pub async fn sync_children(
     conn: &mut SqliteConnection,
     site_id: i64,
     max_pages: i64,
     page_id: i64,
-    found: &BTreeSet<String>,
-    kind: SourceKind,
+    found: &BTreeMap<String, SourceKind>,
     now: UnixSeconds,
 ) -> sqlx::Result<ChildSync> {
     let mut sync = ChildSync::default();
 
-    let gone: Vec<i64> = db::pages::children(conn, page_id)
-        .await?
-        .into_iter()
-        .filter(|child| !found.contains(&child.path))
-        .map(|child| child.id)
-        .collect();
+    let mut gone = Vec::new();
+    for child in db::pages::children(conn, page_id).await? {
+        match found.get(&child.path) {
+            None => gone.push(child.id),
+            Some(kind) if *kind != child.source_kind => {
+                db::pages::set_source_kind(conn, child.id, *kind).await?;
+            }
+            Some(_) => {}
+        }
+    }
     if !gone.is_empty() {
         db::pages::delete_many(conn, &gone).await?;
         sync.removed = gone.len() as u64;
@@ -52,11 +57,11 @@ pub async fn sync_children(
 
     // Deleting first makes room under the cap for what is found now.
     let mut total = db::pages::count(conn, site_id).await?;
-    for path in found {
+    for (path, kind) in found {
         if total >= max_pages {
             break;
         }
-        if db::pages::insert_found(conn, site_id, page_id, kind, path, now).await? {
+        if db::pages::insert_found(conn, site_id, page_id, *kind, path, now).await? {
             sync.added += 1;
             total += 1;
         }

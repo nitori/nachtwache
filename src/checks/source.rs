@@ -31,7 +31,7 @@ pub fn findings(
     rules: &UrlRules,
 ) -> Vec<Finding> {
     let leads = match source_kind {
-        SourceKind::Link => "Links to",
+        SourceKind::Link | SourceKind::Pagination => "Links to",
         SourceKind::Redirect => "Redirects to",
         // Not a page: these findings are about the site as a whole.
         SourceKind::Sitemap => "The sitemap lists",

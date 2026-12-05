@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use regex::Regex;
+use scraper::Selector;
 use serde::{Deserialize, Serialize};
 
 use crate::issues::kind;
@@ -131,6 +132,18 @@ pub const DEFAULT_CANONICAL_IGNORE_PARAMS: &[&str] = &[
     "li_fat_id",
 ];
 
+/// What `pagination_selectors` starts with: the wrappers that common
+/// frameworks, list plugins and search plugins put around the page numbers of
+/// a list. Sites that existed before got the same list from migration 0008.
+pub const DEFAULT_PAGINATION_SELECTORS: &[&str] = &[
+    ".pagination",
+    ".f3-widget-paginator",
+    ".tx-indexedsearch-browsebox",
+    ".kesearch_pagebrowser",
+    ".page-numbers",
+    ".wp-pagenavi",
+];
+
 /// The per-site settings a user can change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteSettings {
@@ -154,6 +167,9 @@ pub struct SiteSettings {
     /// Query parameters that are left out when a link is compared with the
     /// canonical URL of its target. Written like `ignore_query_params`.
     pub canonical_ignore_params: Vec<String>,
+    /// CSS selectors of pagination wrappers. The links inside one lead to the
+    /// other pages of a list; only the first few are followed.
+    pub pagination_selectors: Vec<String>,
     /// Extra regexes whose match in a page is reported as an error.
     pub error_patterns: Vec<String>,
     /// Kinds of issues that are not reported for this site.
@@ -175,6 +191,10 @@ impl Default for SiteSettings {
             canonical_ignore_params: DEFAULT_CANONICAL_IGNORE_PARAMS
                 .iter()
                 .map(|name| (*name).to_owned())
+                .collect(),
+            pagination_selectors: DEFAULT_PAGINATION_SELECTORS
+                .iter()
+                .map(|selector| (*selector).to_owned())
                 .collect(),
             error_patterns: Vec::new(),
             disabled_checks: Vec::new(),
@@ -241,6 +261,16 @@ impl SiteSettings {
             &self.canonical_ignore_params,
             errors,
         );
+        if let Some(bad) = self
+            .pagination_selectors
+            .iter()
+            .find(|selector| Selector::parse(selector).is_err())
+        {
+            errors.insert(
+                "settings.pagination_selectors".into(),
+                format!("`{bad}` is not a valid CSS selector"),
+            );
+        }
         if let Some(unknown) = self
             .disabled_checks
             .iter()
@@ -320,6 +350,23 @@ mod tests {
         let sql = include_str!("../migrations/0006_canonical_ignore_params.sql");
         let list = serde_json::to_string(DEFAULT_CANONICAL_IGNORE_PARAMS).unwrap();
         assert!(sql.contains(&format!("'{list}'")));
+    }
+
+    #[test]
+    fn the_migration_gives_existing_sites_the_default_selectors() {
+        let sql = include_str!("../migrations/0008_pagination_selectors.sql");
+        let list = serde_json::to_string(DEFAULT_PAGINATION_SELECTORS).unwrap();
+        assert!(sql.contains(&format!("'{list}'")));
+    }
+
+    #[test]
+    fn a_pagination_selector_must_be_css() {
+        assert!(errors_of(&SiteSettings::default()).is_empty());
+        let settings = SiteSettings {
+            pagination_selectors: vec!["nav.pages > ul".into(), "ul[".into()],
+            ..SiteSettings::default()
+        };
+        assert!(errors_of(&settings)["settings.pagination_selectors"].contains("ul["));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Scanning one page: fetch it, decide whether the answer is final or a
 //! temporary fault, run the checkers and store what was learned.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -11,7 +11,7 @@ use sqlx::SqlitePool;
 use url::Url;
 
 use super::fetch::{FetchError, Fetched, Fetcher};
-use super::links::{self, Target, UrlRules};
+use super::links::{self, MAX_PAGINATION_LINKS, Target, UrlRules};
 use super::scrap;
 use super::throttle::{self, DEFAULT_RATE_LIMIT_WAIT_S, MAX_RETRY_AFTER_S};
 use crate::checks::source::ScannedTarget;
@@ -101,7 +101,8 @@ enum Children {
     /// The scan says nothing about them.
     Keep,
     /// The page leads to exactly these paths now.
-    Replace(BTreeSet<String>, SourceKind),
+    /// Each with how the page leads to it.
+    Replace(BTreeMap<String, SourceKind>),
 }
 
 /// Everything a final answer says.
@@ -202,8 +203,8 @@ pub async fn scan_page(
         now + ctx.rescan_after_s,
     )
     .await?;
-    if let Children::Replace(found, kind) = &analysis.children {
-        scrap::sync_children(&mut tx, site.id, site.max_pages, page.id, found, *kind, now).await?;
+    if let Children::Replace(found) = &analysis.children {
+        scrap::sync_children(&mut tx, site.id, site.max_pages, page.id, found, now).await?;
     }
 
     // Issues about the page itself.
@@ -352,20 +353,36 @@ fn analyze(
             Some(document) => {
                 let page_links = links::extract(document, url, rules);
                 result.title = page_links.title;
-                Children::Replace(page_links.internal, SourceKind::Link)
+                let mut found: BTreeMap<String, SourceKind> = page_links
+                    .internal
+                    .into_iter()
+                    .map(|path| (path, SourceKind::Link))
+                    .collect();
+                // The first pages of a list are enough. A page that is one of
+                // them already does not go further into the list.
+                if page.source_kind != SourceKind::Pagination {
+                    found.extend(
+                        page_links
+                            .pagination
+                            .into_iter()
+                            .take(MAX_PAGINATION_LINKS)
+                            .map(|path| (path, SourceKind::Pagination)),
+                    );
+                }
+                Children::Replace(found)
             }
             // Not HTML: it links to nothing.
-            None => Children::Replace(BTreeSet::new(), SourceKind::Link),
+            None => Children::Replace(BTreeMap::new()),
         },
         300..=399 => match &redirect_to {
             Some(target) => {
-                let mut found = BTreeSet::new();
+                let mut found = BTreeMap::new();
                 if let Target::Internal(path) = rules.classify(target.clone())
                     && path != page.path
                 {
-                    found.insert(path);
+                    found.insert(path, SourceKind::Redirect);
                 }
-                Children::Replace(found, SourceKind::Redirect)
+                Children::Replace(found)
             }
             // A 3xx without a usable target (e.g. 304) says nothing.
             None => Children::Keep,
@@ -373,7 +390,7 @@ fn analyze(
         404 | 410 => {
             result.not_found_streak = page.not_found_streak + 1;
             if result.not_found_streak >= NOT_FOUND_SCANS_BEFORE_SCRAP {
-                Children::Replace(BTreeSet::new(), SourceKind::Link)
+                Children::Replace(BTreeMap::new())
             } else {
                 Children::Keep
             }

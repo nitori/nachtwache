@@ -23,6 +23,7 @@ export function settingsTab(site) {
   const exclude = list(settings.exclude_patterns, '^/suche/');
   const ignoreParams = list(settings.ignore_query_params, '^utm_');
   const canonicalParams = list(settings.canonical_ignore_params, 'utm_source');
+  const pagination = list(settings.pagination_selectors, '.pagination');
   const errorPatterns = list(settings.error_patterns, 'Es ist ein Fehler aufgetreten');
   const emails = list(settings.notify_emails, 'name@example.org');
 
@@ -67,6 +68,7 @@ export function settingsTab(site) {
             exclude_patterns: lines(exclude.value),
             ignore_query_params: lines(ignoreParams.value),
             canonical_ignore_params: lines(canonicalParams.value),
+            pagination_selectors: lines(pagination.value),
             error_patterns: lines(errorPatterns.value),
             disabled_checks: [...disabled],
             notify_emails: lines(emails.value),
@@ -132,7 +134,11 @@ export function settingsTab(site) {
         { class: 'row' },
         field('Always scanned', alwaysScan, 'One path per line. Scanned first every day and never dropped.'),
         field('Not crawled', exclude, 'One regular expression per line, on path and query.'),
-        field('Own error texts', errorPatterns, 'One regular expression per line. A match in a page is an error.'),
+        field('Pagination wrappers', pagination, [
+          'One CSS selector per line, like ',
+          h('code', null, '.pagination'),
+          '. The links inside lead to the other pages of a list; only the first 2 are followed, and not further from there.',
+        ]),
       ),
       h(
         'div',
@@ -151,7 +157,14 @@ export function settingsTab(site) {
           canonicalParams,
           'Written the same way. Links are still followed as written; the parameters only don\'t count when a link is compared with a canonical URL.',
         ),
+        field('Own error texts', errorPatterns, 'One regular expression per line. A match in a page is an error.'),
+      ),
+      h(
+        'div',
+        { class: 'row' },
         field('Extra recipients of the digest', emails, 'One email address per line.'),
+        h('div', { class: 'field' }),
+        h('div', { class: 'field' }),
       ),
       h('div', { class: 'field' }, h('span', { class: 'label' }, 'Not reported for this site'), checks),
       h('button', { type: 'submit', class: 'primary' }, 'Save'),

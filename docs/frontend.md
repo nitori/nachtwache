@@ -137,7 +137,7 @@ Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is need
 
 ### Settings tab (`#/sites/{id}/settings`)
 - Name, `expect_noindex`, `always_scan` paths, the two paces (new pages, rescans), `max_pages`,
-  exclude patterns, ignored query parameters, the parameters that are no
+  exclude patterns, pagination wrappers, ignored query parameters, the parameters that are no
   difference to a canonical URL, error patterns, disabled checks,
   notification emails.
 - **Delete site**, with confirmation by typing the origin.

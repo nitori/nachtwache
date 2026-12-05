@@ -149,6 +149,7 @@ struct SettingsPatch {
     exclude_patterns: Option<Vec<String>>,
     ignore_query_params: Option<Vec<String>>,
     canonical_ignore_params: Option<Vec<String>>,
+    pagination_selectors: Option<Vec<String>>,
     error_patterns: Option<Vec<String>>,
     disabled_checks: Option<Vec<String>>,
     notify_emails: Option<Vec<String>>,
@@ -177,6 +178,10 @@ impl SettingsPatch {
         set(
             &mut settings.canonical_ignore_params,
             self.canonical_ignore_params,
+        );
+        set(
+            &mut settings.pagination_selectors,
+            self.pagination_selectors,
         );
         set(&mut settings.error_patterns, self.error_patterns);
         set(&mut settings.disabled_checks, self.disabled_checks);

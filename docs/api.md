@@ -104,6 +104,7 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
     "exclude_patterns": ["^/suche/"],
     "ignore_query_params": ["^utm_", "fbclid", "gclid"],
     "canonical_ignore_params": ["utm_source", "gclid", "^tw_"],
+    "pagination_selectors": [".pagination"],
     "error_patterns": [],
     "disabled_checks": [],
     "notify_emails": []
@@ -187,8 +188,13 @@ parameter, `^name` every one starting with it, `~name` every one containing it.
   with a canonical URL; the link is still fetched as written. A new site has
   the usual tracking parameters in it.
 
-Changing `expect_noindex`, `error_patterns`, `canonical_ignore_params` or
-`disabled_checks` takes effect
+`pagination_selectors` are CSS selectors of pagination wrappers. Of the links
+inside one, a page follows only the first 2, and the pages found that way
+follow none: at most three pages of a paginated list are crawled. A new site
+has the usual wrappers in it. An invalid selector is a `422`.
+
+Changing `expect_noindex`, `error_patterns`, `canonical_ignore_params`,
+`pagination_selectors` or `disabled_checks` takes effect
 as pages are scanned again. Call `rescan` to apply it everywhere at once.
 
 ### `DELETE /sites/{site_id}`
@@ -258,7 +264,8 @@ scanned, and the site stays `stopped` until `start` or `rescan`.
 `state`: `queued` (due for a scan), `fetching`, `retrying` (temporary fault,
 waiting for the next attempt), `done`.
 
-`source.kind`: `seed`, `link`, `redirect`, `sitemap`. For `sitemap`, `source`
+`source.kind`: `seed`, `link`, `pagination` (a link inside a pagination: the
+page is another page of the same list), `redirect`, `sitemap`. For `sitemap`, `source`
 holds `url` (the sitemap's URL) instead of `page_id` and `path`.
 
 `tags`: the kinds of the page's open issues, or `["ok"]` when its last scan

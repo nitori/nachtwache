@@ -114,6 +114,101 @@ async fn url_rules_of_the_site_apply() {
     assert_eq!(crawl.web.request_count("/suche/?q=x"), 0);
 }
 
+/// A list of six pages. Each shows one entry and a pagination to all pages.
+fn paginated_list(crawl: &Crawl) {
+    let path = |n: u32| match n {
+        1 => "/liste/".to_owned(),
+        n => format!("/liste/seite/{n}"),
+    };
+    for n in 1..=6 {
+        let pager: String = (1..=6)
+            .map(|to| format!(r#"<li><a href="{}">{to}</a></li>"#, path(to)))
+            .collect();
+        crawl.web.html(
+            &path(n),
+            &format!("Liste {n}"),
+            "",
+            &format!(r#"<a href="/eintrag/{n}/">Eintrag</a><ul class="pagination">{pager}</ul>"#),
+        );
+        crawl.web.page(&format!("/eintrag/{n}/"), "Eintrag", &[]);
+    }
+}
+
+#[tokio::test]
+async fn only_the_first_pages_of_a_list_are_followed() {
+    let crawl = Crawl::new().await;
+    crawl.web.page("/", "Start", &["/liste/"]);
+    paginated_list(&crawl);
+
+    crawl.run().await;
+    // Three pages of the list with their entries, and nothing beyond.
+    assert_eq!(
+        crawl.paths().await,
+        [
+            "/",
+            "/eintrag/1/",
+            "/eintrag/2/",
+            "/eintrag/3/",
+            "/liste/",
+            "/liste/seite/2",
+            "/liste/seite/3",
+        ]
+    );
+    assert_eq!(crawl.web.request_count("/liste/seite/4"), 0);
+
+    // The second and third page know that they are pages of a list, which
+    // is why they did not go further into it.
+    let pages = crawl.pages().await;
+    assert_eq!(pages["/liste/"]["source"]["kind"], "link");
+    for path in ["/liste/seite/2", "/liste/seite/3"] {
+        assert_eq!(pages[path]["source"]["kind"], "pagination", "{path}");
+        assert_eq!(pages[path]["source"]["path"], "/liste/", "{path}");
+    }
+
+    // It stays like that on the next day.
+    crawl.next_day().await;
+    crawl.run().await;
+    assert_eq!(crawl.paths().await.len(), 7);
+}
+
+#[tokio::test]
+async fn a_list_crawled_in_full_shrinks_to_its_first_pages() {
+    // Crawled without knowing what a pagination is: all six pages.
+    let crawl = Crawl::with_settings(json!({ "pagination_selectors": [] })).await;
+    crawl.web.page("/", "Start", &["/liste/"]);
+    paginated_list(&crawl);
+    crawl.run().await;
+    assert_eq!(crawl.paths().await.len(), 13);
+
+    let (status, site) = crawl
+        .app
+        .patch(
+            &crawl.url(""),
+            json!({ "settings": { "pagination_selectors": [".pagination"] } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{site}");
+
+    crawl.next_day().await;
+    crawl.run().await;
+    assert_eq!(
+        crawl.paths().await,
+        [
+            "/",
+            "/eintrag/1/",
+            "/eintrag/2/",
+            "/eintrag/3/",
+            "/liste/",
+            "/liste/seite/2",
+            "/liste/seite/3",
+        ]
+    );
+    assert_eq!(
+        crawl.page("/liste/seite/2").await["source"]["kind"],
+        "pagination"
+    );
+}
+
 #[tokio::test]
 async fn max_pages_caps_the_site() {
     let crawl = Crawl::with_settings(json!({ "max_pages": 3 })).await;

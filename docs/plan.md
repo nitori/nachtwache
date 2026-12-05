@@ -34,6 +34,8 @@ Per-site settings:
   on creation.
 - `exclude_patterns`, `ignore_query_params`, `max_pages`: keep the crawl out of
   endless URL spaces (calendars, search, faceted filters).
+- `pagination_selectors`: CSS selectors of pagination wrappers, so that only
+  the first pages of a paginated list are crawled (see "Paginated lists").
 - `canonical_ignore_params`: query parameters that are left out when a link is
   compared with the canonical URL of its target (see `link_not_canonical`).
 - `error_patterns`: extra text patterns to report, for sites with a custom error message.
@@ -47,11 +49,13 @@ Fragments are dropped. A page remembers **where it was found**:
 |---------------|------------------------------------------------------|
 | `seed`        | From the `always_scan` list. Never scrapped.         |
 | `link`        | Found as a link on `source_page_id`.                 |
+| `pagination`  | Found on `source_page_id`, but only inside a pagination: another page of the same list. |
 | `redirect`    | `source_page_id` redirected to it.                   |
 | `sitemap`     | Listed in a sitemap (and not found another way first). |
 
 The source is set once, by whoever finds the page first. A later sighting on
-another page does not change it.
+another page does not change it. Only the source page itself can change the
+kind between `link` and `pagination`, when its link moves.
 
 ### Issue
 Something a checker found on a page (or on the site as a whole). An issue has a
@@ -90,6 +94,31 @@ are tags without being problems. The dashboard filters and groups pages by tag.
    source kind `redirect`. Chains and loops then show up as plain data.
 5. Non-HTML targets (PDFs and the like) are requested, their status is
    recorded, and the body is not downloaded.
+
+### Paginated lists
+A list with a pagination (news, publications, search results) would be
+crawled page by page to its end, and each of its pages drags its entries
+along. The first pages are enough to see that the list works.
+
+- A link is a **pagination link** if it sits inside an element that one of
+  the site's `pagination_selectors` matches (or is such an element). A path
+  that the page also links outside a pagination is an ordinary link.
+- A page follows only the first 2 pagination links, in the order of the
+  document: from the first page of a list that is the second and the third.
+  The rest are not stored.
+- The pages found this way get source kind `pagination`, and such a page
+  follows no pagination links at all. Its ordinary links (the entries it
+  lists) are followed as always. So at most three pages of a list are crawled.
+- A site starts with the selectors of the usual paginations (`.pagination`,
+  and what common list and search plugins render).
+- What is not found: entries that are only on a later page of a list. They
+  are usually in the sitemap, and they come from the same template as the
+  entries that are checked.
+- Two separate paginations on one page share the limit of 2.
+
+For a site that was crawled before the selectors were set, the later pages of
+a list lose their source as pages are scanned again, and are scrapped with
+what was only found through them.
 
 ### Scrapping pages
 The page list should only hold URLs that are still reachable through the site.
@@ -403,6 +432,7 @@ CREATE TABLE sites (
     exclude_patterns    TEXT NOT NULL DEFAULT '[]', -- JSON array of regexes on path+query
     ignore_query_params TEXT NOT NULL DEFAULT '[]', -- JSON array, e.g. ["^utm_","fbclid"]
     canonical_ignore_params TEXT NOT NULL DEFAULT '[]', -- JSON array, e.g. ["utm_source","^tw_"]
+    pagination_selectors TEXT NOT NULL DEFAULT '[]', -- JSON array of CSS selectors, e.g. [".pagination"]
     error_patterns      TEXT NOT NULL DEFAULT '[]', -- JSON array of regexes
     disabled_checks     TEXT NOT NULL DEFAULT '[]', -- JSON array of checker ids
     notify_emails       TEXT NOT NULL DEFAULT '[]', -- JSON array
@@ -425,7 +455,7 @@ CREATE TABLE pages (
     path            TEXT NOT NULL,                  -- path + query, e.g. /produkte/?page=2
 
     -- where it was found
-    source_kind     TEXT NOT NULL,                  -- seed | link | redirect | sitemap
+    source_kind     TEXT NOT NULL,                  -- seed | link | pagination | redirect | sitemap
     source_page_id  INTEGER REFERENCES pages(id) ON DELETE CASCADE,
     source_url      TEXT,                           -- sitemap URL for source_kind = sitemap
     always_scan     INTEGER NOT NULL DEFAULT 0,
