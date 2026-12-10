@@ -27,13 +27,8 @@ fn xml(body: &str) -> Reply {
     Reply::file("application/xml", body)
 }
 
-/// Lets a day pass for the pages and for the sitemaps, and scans again.
+/// Lets a day pass and crawls the site again, sitemaps included.
 async fn next_day(crawl: &Crawl) -> Vec<String> {
-    sqlx::query("UPDATE sites SET sitemap_checked_at = sitemap_checked_at - 86400 WHERE id = ?")
-        .bind(crawl.site_id)
-        .execute(&crawl.app.state.db)
-        .await
-        .unwrap();
     crawl.rerun().await
 }
 
@@ -65,11 +60,10 @@ async fn a_site_without_robots_and_sitemap_is_crawled_as_before() {
     assert_eq!(crawl.web.request_count("/robots.txt"), 1);
     assert_eq!(crawl.web.request_count("/sitemap.xml"), 1);
 
-    // Read once a day, not with every page.
-    crawl.rerun().await;
-    assert_eq!(crawl.web.request_count("/robots.txt"), 1);
+    // Read once per crawl, not with every page.
     next_day(&crawl).await;
     assert_eq!(crawl.web.request_count("/robots.txt"), 2);
+    assert_eq!(crawl.web.request_count("/sitemap.xml"), 2);
 }
 
 #[tokio::test]
@@ -311,7 +305,8 @@ async fn a_page_that_leaves_the_sitemap_is_scrapped_unless_something_links_to_it
     );
     let page = crawl.page("/verlinkt/").await;
     assert_eq!(page["in_sitemap"], true);
-    assert_eq!(page["source"]["kind"], "link", "the source stays");
+    // The sitemap is read first, so it is where the crawl found the page.
+    assert_eq!(page["source"]["kind"], "sitemap");
 }
 
 #[tokio::test]
@@ -345,8 +340,8 @@ async fn a_site_rescan_reads_the_sitemaps_again_at_once() {
     crawl
         .web
         .set("/sitemap.xml", xml(&urlset(&crawl, &["/neu/"])));
-    crawl.rerun().await;
-    assert_eq!(crawl.paths().await, ["/"], "not before its day is over");
+    crawl.run().await;
+    assert_eq!(crawl.paths().await, ["/"], "not before the next crawl");
 
     let (status, _) = crawl.app.post_empty(&crawl.url("/rescan")).await;
     assert_eq!(status, StatusCode::OK);

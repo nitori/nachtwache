@@ -10,6 +10,7 @@ use super::error::{ApiError, ApiResult};
 use super::extract::{ApiJson, ApiPath, OptionalJson};
 use super::pagination::{ListQuery, Paginated};
 use crate::app::AppState;
+use crate::crawl::{self, throttle};
 use crate::db;
 use crate::db::sites::{SiteFilter, SiteOverviewRow, SiteSort, SiteValues};
 use crate::origin::Origin;
@@ -53,17 +54,25 @@ struct CrawlInfo {
     /// for being reachable but are not listed as pages.
     files: i64,
     pages_queued: i64,
-    /// Queued pages that were never scanned. While there are any, the site
-    /// is crawled at its fast pace.
+    /// Queued pages that were never scanned.
     pages_new: i64,
     pages_retrying: i64,
     /// Path of the page being fetched right now. Set by the crawler.
     current_page: Option<String>,
     last_scan_at: Option<ApiTime>,
-    /// When the next page becomes due. Only set while the site is idle.
-    next_due_at: Option<ApiTime>,
-    /// Shortest pause between two requests at the current pace.
-    interval_s: i64,
+    /// When the current crawl began, or the last one if none is running.
+    started_at: Option<ApiTime>,
+    /// When it ended; `null` while it runs.
+    finished_at: Option<ApiTime>,
+    /// When the next crawl begins; `null` while one runs or the site is stopped.
+    next_crawl_at: Option<ApiTime>,
+    /// How long the last finished crawl took, in seconds, and how many pages
+    /// and files it left.
+    last_duration_s: Option<i64>,
+    last_pages: Option<i64>,
+    /// The pages per minute the site is crawled at right now: the rate from
+    /// its settings, or less while it is slowed down.
+    pages_per_minute: f64,
     throttled_until: Option<ApiTime>,
 }
 
@@ -79,11 +88,13 @@ impl SiteResponse {
         row: SiteOverviewRow,
         always_scan: Vec<String>,
         current_page: Option<String>,
+        crawl_every_s: i64,
         now: UnixSeconds,
     ) -> Self {
         let site = &row.site;
         let settings = site.settings();
-        let (interval_min_s, _) = settings.interval_bounds(row.pages_new > 0);
+        let pages_per_minute =
+            throttle::effective_rate(settings.pages_per_minute, site.throttle_factor);
         Self {
             id: site.id,
             origin: site.origin.clone(),
@@ -100,8 +111,15 @@ impl SiteResponse {
                 pages_retrying: row.pages_retrying,
                 current_page,
                 last_scan_at: ApiTime::opt(row.last_scan_at),
-                next_due_at: ApiTime::opt(row.next_due_at.filter(|_| row.state == SiteState::Idle)),
-                interval_s: interval_min_s * site.throttle_factor,
+                started_at: ApiTime::opt(site.crawl_started_at),
+                finished_at: ApiTime::opt(site.crawl_finished_at),
+                next_crawl_at: ApiTime::opt(
+                    site.next_crawl_at(crawl_every_s, now)
+                        .filter(|_| !site.stopped),
+                ),
+                last_duration_s: site.last_crawl_s,
+                last_pages: site.last_crawl_pages,
+                pages_per_minute,
                 throttled_until: ApiTime::opt(site.backoff_until.filter(|until| *until > now)),
             },
             issues: IssueCounts {
@@ -141,10 +159,7 @@ struct UpdateSite {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SettingsPatch {
-    interval_min_s: Option<i64>,
-    interval_max_s: Option<i64>,
-    discover_interval_min_s: Option<i64>,
-    discover_interval_max_s: Option<i64>,
+    pages_per_minute: Option<i64>,
     max_pages: Option<i64>,
     exclude_patterns: Option<Vec<String>>,
     ignore_query_params: Option<Vec<String>>,
@@ -162,16 +177,7 @@ impl SettingsPatch {
                 *target = value;
             }
         }
-        set(&mut settings.interval_min_s, self.interval_min_s);
-        set(&mut settings.interval_max_s, self.interval_max_s);
-        set(
-            &mut settings.discover_interval_min_s,
-            self.discover_interval_min_s,
-        );
-        set(
-            &mut settings.discover_interval_max_s,
-            self.discover_interval_max_s,
-        );
+        set(&mut settings.pages_per_minute, self.pages_per_minute);
         set(&mut settings.max_pages, self.max_pages);
         set(&mut settings.exclude_patterns, self.exclude_patterns);
         set(&mut settings.ignore_query_params, self.ignore_query_params);
@@ -255,6 +261,7 @@ async fn load_site(state: &AppState, id: i64) -> ApiResult<SiteResponse> {
         row,
         always_scan,
         current_page,
+        state.config.rescan_after_h * 3600,
         time::now(),
     ))
 }
@@ -291,6 +298,7 @@ async fn list(
     let mut always_scan = db::pages::always_scan_paths(&state.db, &ids).await?;
 
     let now = time::now();
+    let crawl_every_s = state.config.rescan_after_h * 3600;
     let items = rows
         .into_iter()
         .map(|row| {
@@ -299,7 +307,7 @@ async fn list(
                 .crawler
                 .current_page(row.site.id)
                 .map(|page| page.path);
-            SiteResponse::new(row, paths, current_page, now)
+            SiteResponse::new(row, paths, current_page, crawl_every_s, now)
         })
         .collect();
     Ok(Json(query.envelope(items, total)))
@@ -351,6 +359,8 @@ async fn create(
     db::pages::set_always_scan(&mut tx, id, &always_scan, now).await?;
     tx.commit().await?;
     state.crawler.wake();
+    // Its DNS records are looked up at once, too.
+    state.dns.notify_one();
 
     Ok((StatusCode::CREATED, Json(load_site(&state, id).await?)))
 }
@@ -449,7 +459,7 @@ async fn stop(
     Ok(Json(load_site(&state, id).await?))
 }
 
-/// `POST /sites/{site_id}/rescan`: everything is due now; optionally forget all pages first.
+/// `POST /sites/{site_id}/rescan`: begins a new crawl now; optionally forgets all pages first.
 async fn rescan(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<i64>,
@@ -468,9 +478,8 @@ async fn rescan(
             .unwrap_or_default();
         db::pages::delete_all(&mut tx, id).await?;
         db::pages::set_always_scan(&mut tx, id, &seeds, now).await?;
-    } else {
-        db::pages::mark_all_due(&mut tx, id, now).await?;
     }
+    crawl::begin(&mut tx, id, now).await?;
     tx.commit().await?;
     state.crawler.wake();
 

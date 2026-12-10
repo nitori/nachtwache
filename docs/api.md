@@ -65,7 +65,7 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
 | DELETE | `/sites/{site_id}`                      | Delete the site with all pages and issues       |
 |        | **Crawl control**                       |                                                 |
 | POST   | `/sites/{site_id}/start`                | Resume a stopped site                           |
-| POST   | `/sites/{site_id}/rescan`               | Scan everything again from now                  |
+| POST   | `/sites/{site_id}/rescan`               | Begin a new crawl now                           |
 | POST   | `/sites/{site_id}/stop`                 | Stop all crawling of the site                   |
 |        | **Inside a site**                       |                                                 |
 | GET    | `/sites/{site_id}/pages`                | Pages, filterable by tag, state, status, …      |
@@ -78,6 +78,9 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
 | GET    | `/sites/{site_id}/ignore-rules`         | Ignore rules of the site                        |
 | POST   | `/sites/{site_id}/ignore-rules`         | Create an ignore rule                           |
 | DELETE | `/sites/{site_id}/ignore-rules/{rule_id}` | Delete an ignore rule                         |
+| GET    | `/sites/{site_id}/dns`                  | DNS records of the site's host and domain       |
+| GET    | `/sites/{site_id}/dns/changes`          | History of their changes                        |
+| POST   | `/sites/{site_id}/dns/check`            | Look the records up again now                   |
 |        | **Across sites**                        |                                                 |
 | GET    | `/issues`                               | Issues of all sites                             |
 | GET    | `/kinds`                                | Every kind of issue there is                    |
@@ -96,10 +99,7 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
   "expect_noindex": false,
   "always_scan": ["/"],
   "settings": {
-    "interval_min_s": 30,
-    "interval_max_s": 60,
-    "discover_interval_min_s": 1,
-    "discover_interval_max_s": 5,
+    "pages_per_minute": 10,
     "max_pages": 5000,
     "exclude_patterns": ["^/suche/"],
     "ignore_query_params": ["^utm_", "fbclid", "gclid"],
@@ -117,8 +117,12 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
     "pages_retrying": 1,
     "current_page": "/produkte/alpha/",
     "last_scan_at": "2026-12-04T16:20:00Z",
-    "next_due_at": null,
-    "interval_s": 45,
+    "started_at": "2026-12-04T13:05:00Z",
+    "finished_at": null,
+    "next_crawl_at": null,
+    "last_duration_s": 11820,
+    "last_pages": 1914,
+    "pages_per_minute": 10,
     "throttled_until": null
   },
   "issues": {
@@ -135,17 +139,35 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
 
 | State       | Meaning                                                              |
 |-------------|----------------------------------------------------------------------|
-| `discovering` | Pages that were never scanned are due; they are scanned at the fast pace. |
-| `crawling`  | Known pages are due and being scanned again, at the slow pace.       |
-| `idle`      | Nothing is due. `crawl.next_due_at` says when the next page is due.  |
-| `throttled` | Scanning at a reduced pace after 429s or server errors.              |
+| `crawling`  | A crawl is running, or pages wait for a scan that was asked for.     |
+| `idle`      | The last crawl has ended. `crawl.next_crawl_at` says when the next begins. |
+| `throttled` | Scanning at a reduced rate after 429s or server errors.              |
 | `stopped`   | Stopped through the API until `start` or `rescan` is called.         |
 
-The pause between two requests to a site is a random number of seconds
-between two bounds. `settings.discover_interval_min_s` / `…_max_s` apply while
-the site has due pages that were never scanned (`crawl.pages_new` > 0), and
-`settings.interval_min_s` / `…_max_s` otherwise. `crawl.interval_s` is the
-shortest pause at the pace that applies right now, slow-down included.
+`settings.pages_per_minute` is the site's crawl rate: how many of its pages
+are requested per minute, new ones and rescans alike. 10 by default, between
+1 and 600; anything else is a `422`. `crawl.pages_per_minute` is the rate
+that applies right now. It is the same number, or less (and possibly a
+fraction) while the site is `throttled`.
+
+A site is crawled in full crawls, one after the other
+([plan.md](plan.md#full-crawls)). Each starts from the `always_scan` pages and
+the sitemaps, follows the links, and ends when every page it reached has
+been scanned; the pages it did not reach are then deleted.
+
+- `crawl.started_at` and `crawl.finished_at` are those of the current crawl,
+  or of the last one if none is running. `finished_at` is `null` while a
+  crawl runs.
+- `crawl.next_crawl_at` is when the next crawl begins: a day after the last
+  one began, or at once if it took longer. `null` while a crawl runs and for
+  a stopped site.
+- `crawl.last_duration_s` is how long the last finished crawl took, in
+  seconds from its first request to its last answer, waiting for retries
+  and time spent stopped included. `crawl.last_pages` is how many pages and
+  files it left. Both stay while the next crawl runs, and are `null` until
+  the first crawl has ended.
+- While a crawl runs, `crawl.pages_total` still counts pages the crawl has
+  not reached yet.
 
 `crawl.files` counts the linked files: URLs that answered 2xx with something
 that is not HTML (PDFs, images, downloads) and have no open error or warning.
@@ -207,17 +229,20 @@ as pages are scanned again. Call `rescan` to apply it everywhere at once.
 All three return `200` with the updated site object.
 
 ### `POST /sites/{site_id}/start`
-Lifts `stopped`. Pages that became due in the meantime are scanned in the
-normal order.
+Lifts `stopped`. A crawl that was running goes on where it stopped; the time
+it was stopped counts into its duration.
 
-If the site is not stopped (`discovering`, `crawling`, `idle` or `throttled`), the call is a
+If the site is not stopped (`crawling`, `idle` or `throttled`), the call is a
 no-op: nothing is rescheduled, and it still returns `200` with the unchanged
 site object. Calling it twice is therefore safe.
 
 ### `POST /sites/{site_id}/rescan`
-Forces a complete rescan: every page is due now, retry counters and throttling
-are reset, and the sitemap is read again. Also lifts `stopped`. Known pages and
-open issues are kept and updated as the scan reaches them.
+Begins a new crawl now: it starts from the `always_scan` pages, the sitemaps
+are read again, and retry counters and throttling are reset. Also lifts
+`stopped`. Known pages and open issues are kept and updated as the crawl
+reaches them; what it does not reach is deleted at its end. A crawl that was
+running is given up, without a duration. Page rescans that were asked for
+and not done yet are dropped: the crawl scans those pages anyway.
 
 With `{ "forget_pages": true }` all pages and issues are deleted first and the
 site is discovered from scratch.
@@ -239,6 +264,7 @@ scanned, and the site stays `stopped` until `start` or `rescan`.
   "url": "https://www.example.org/produkte/alpha/",
   "state": "done",
   "tags": ["noindex", "broken_link"],
+  "tag_counts": { "noindex": 1, "broken_link": 2 },
   "status": 200,
   "fetch_error": null,
   "content_type": "text/html; charset=utf-8",
@@ -257,12 +283,17 @@ scanned, and the site stays `stopped` until `start` or `rescan`.
   "open_warnings": 1,
   "discovered_at": "2026-12-01T09:04:10Z",
   "last_scanned_at": "2026-12-04T09:12:44Z",
-  "next_scan_at": "2026-12-05T09:12:44Z"
+  "next_scan_at": null
 }
 ```
 
 `state`: `queued` (due for a scan), `fetching`, `retrying` (temporary fault,
-waiting for the next attempt), `done`.
+waiting for the next attempt), `done`. While a crawl runs, a known page that
+it has not reached yet is `done` too, with the result of the crawl before.
+
+`next_scan_at` is set while the page waits for a scan: now for a queued page,
+the time of the next attempt for a retrying one. It is `null` for a page that
+is done; the next crawl scans it again.
 
 `source.kind`: `seed`, `link`, `pagination` (a link inside a pagination: the
 page is another page of the same list), `redirect`, `sitemap`. For `sitemap`, `source`
@@ -272,6 +303,10 @@ holds `url` (the sitemap's URL) instead of `page_id` and `path`.
 gave a result and it has no open error or warning. Info tags such as
 `redirect` can appear next to `ok`. A page that is `queued` for its first scan
 or `retrying` has no `ok`, so its tags can be empty.
+
+`tag_counts`: the number of open issues behind each tag. It is more than 1
+when a page has several issues of one kind, e.g. two broken links. `ok` is
+not in it.
 
 ### `GET /sites/{site_id}/pages`
 
@@ -318,7 +353,8 @@ again".
 
 ### `POST /sites/{site_id}/pages/{page_id}/rescan`
 Makes the page due now, ahead of everything else. For "I fixed it, check
-again". Returns `202` with the page object.
+again". Returns `202` with the page object. It works between two crawls as
+well; no crawl is begun for it.
 
 ### `GET /sites/{site_id}/tags`
 The groups for the dashboard's filter bar.
@@ -474,10 +510,66 @@ Returns `201`. Matching open issues are marked ignored at once.
 
 ---
 
+## DNS
+
+The DNS records of a site's host and of its registrable domain are looked up
+about once a day, and every change is kept. See
+[plan.md](plan.md#10-dns-tracking) for the names and types.
+
+### `GET /sites/{site_id}/dns`
+The records the site has right now, in the usual list envelope:
+```json
+{
+  "name": "example.org",
+  "type": "TXT",
+  "values": ["google-site-verification=…", "v=spf1 include:_spf.example.org -all"],
+  "first_seen_at": "2026-12-10T09:00:00Z",
+  "checked_at": "2026-12-12T09:00:04Z",
+  "changed_at": "2026-12-11T09:00:03Z"
+}
+```
+- One item per name and type that has a record: the host of the site first,
+  then its registrable domain, then `_dmarc.` below it.
+- `type` is one of `A`, `AAAA`, `CNAME`, `MX`, `NS`, `TXT`. `values` are
+  sorted; an `MX` value is `10 mail.example.org`.
+- `checked_at` is the last lookup that got an answer. `changed_at` is `null`
+  while the values are those of the first lookup.
+- The list is empty until the first lookup, which follows the creation of a
+  site within seconds, and for a site whose host is an IP address.
+- A site with `expect_noindex` (development or staging) is not tracked: its
+  lists hold what was stored before, usually nothing.
+
+### `GET /sites/{site_id}/dns/changes`
+What changed, newest first:
+```json
+{
+  "id": 12,
+  "name": "example.org",
+  "type": "TXT",
+  "old_values": ["v=spf1 include:_spf.example.org -all"],
+  "new_values": ["v=spf1 include:_spf.example.org include:mailer.example.net -all"],
+  "added": ["v=spf1 include:_spf.example.org include:mailer.example.net -all"],
+  "removed": ["v=spf1 include:_spf.example.org -all"],
+  "changed_at": "2026-12-11T09:00:03Z"
+}
+```
+`added` and `removed` are the difference between the two lists. A record that
+appears has no `old_values`, one that goes no `new_values`. The first lookup
+is the starting point and not a change.
+
+Query: `name`, `type`, `limit`, `offset`.
+
+### `POST /sites/{site_id}/dns/check`
+Looks the records up again now instead of at their daily time. Returns `202`
+without a body; the lookups take a few seconds. `409` for a site with
+`expect_noindex`, whose records are not tracked.
+
+---
+
 ## Not planned yet
 
 - Webhooks to the dashboard (pushing new issues instead of the dashboard
-  asking; not needed while pages are scanned once a day)
+  asking; not needed while sites are crawled once a day)
 - Scan history per page (a log of past scans for trends and flapping; issues
   already carry first seen, last seen and resolved times)
 - Importing sites from Uptime Kuma (see the open questions in plan.md)

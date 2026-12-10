@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
+use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::crawl::CrawlerHandle;
@@ -15,6 +16,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     /// Tells the crawler about changes and knows what it is fetching.
     pub crawler: CrawlerHandle,
+    /// Wakes the task that looks up DNS records (see [`crate::dns::run`]).
+    pub dns: Arc<Notify>,
 }
 
 impl AppState {
@@ -26,6 +29,7 @@ impl AppState {
             db,
             config: Arc::new(config),
             crawler: CrawlerHandle::new(),
+            dns: Arc::new(Notify::new()),
         })
     }
 }

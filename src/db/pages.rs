@@ -1,6 +1,6 @@
 //! Queries on `pages` and the `page_overview` view.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use sqlx::types::Json;
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
@@ -25,7 +25,9 @@ pub struct PageRow {
     pub in_sitemap: bool,
     pub discovered_at: UnixSeconds,
 
-    pub next_scan_at: UnixSeconds,
+    /// When the page is scanned next; `None` if it waits for nothing and
+    /// is scanned again when the next crawl reaches it.
+    pub next_scan_at: Option<UnixSeconds>,
     pub attempt: i64,
     pub last_scanned_at: Option<UnixSeconds>,
     pub scan_count: i64,
@@ -42,6 +44,9 @@ pub struct PageRow {
     pub open_errors: i64,
     pub open_warnings: i64,
     pub had_issues: bool,
+
+    /// The crawl that reached the page last.
+    pub crawl_seq: i64,
 }
 
 /// SQL, on a `pages` row called `p`: the page turned out to be a file (a PDF,
@@ -93,6 +98,8 @@ pub struct PageOverviewRow {
     pub ignored_issues: i64,
     /// Kinds of the open, non-ignored issues.
     pub tags: Json<Vec<String>>,
+    /// How many of those issues there are of each kind.
+    pub tag_counts: Json<BTreeMap<String, i64>>,
     /// Never `Fetching`: only the running crawler knows that.
     #[sqlx(try_from = "String")]
     pub state: PageState,
@@ -113,6 +120,8 @@ pub struct PageSource {
     /// The page it was found on, with its path (`link`, `redirect`).
     pub page_id: Option<i64>,
     pub path: Option<String>,
+    /// The crawl that reached the page last.
+    pub crawl_seq: i64,
 }
 
 /// A page found through another page.
@@ -122,6 +131,8 @@ pub struct ChildPage {
     pub path: String,
     #[sqlx(try_from = "String")]
     pub source_kind: SourceKind,
+    /// The crawl that reached the page last.
+    pub crawl_seq: i64,
 }
 
 /// What a finished scan learned about a page.
@@ -207,8 +218,9 @@ pub async fn always_scan_paths(
 /// Makes exactly the given paths the `always_scan` pages of a site.
 ///
 /// A new path becomes a seed page that is due at once. A known page is turned
-/// into a seed, which detaches it from the page it was found on. A path that
-/// is no longer listed only loses the flag; the page itself stays.
+/// into a seed, which detaches it from the page it was found on. Either way
+/// the page belongs to the site's current crawl. A path that is no longer
+/// listed only loses the flag; the page stays until a crawl does not reach it.
 pub async fn set_always_scan(
     conn: &mut SqliteConnection,
     site_id: i64,
@@ -217,16 +229,21 @@ pub async fn set_always_scan(
 ) -> sqlx::Result<()> {
     for path in paths {
         sqlx::query(
-            "INSERT INTO pages (site_id, path, source_kind, always_scan, discovered_at, next_scan_at)
-             VALUES (?, ?, 'seed', 1, ?, ?)
+            "INSERT INTO pages (site_id, path, source_kind, always_scan, discovered_at,
+                                next_scan_at, crawl_seq)
+             VALUES (?, ?, 'seed', 1, ?, ?, (SELECT crawl_seq FROM sites WHERE id = ?))
              ON CONFLICT (site_id, path) DO UPDATE SET
                  always_scan = 1, source_kind = 'seed',
-                 source_page_id = NULL, source_url = NULL",
+                 source_page_id = NULL, source_url = NULL,
+                 next_scan_at = CASE WHEN pages.crawl_seq < excluded.crawl_seq
+                                     THEN excluded.next_scan_at ELSE pages.next_scan_at END,
+                 crawl_seq = excluded.crawl_seq",
         )
         .bind(site_id)
         .bind(path)
         .bind(now)
         .bind(now)
+        .bind(site_id)
         .execute(&mut *conn)
         .await?;
     }
@@ -248,18 +265,54 @@ pub async fn set_always_scan(
     Ok(())
 }
 
-/// Makes every page of a site due now and clears its retry counter.
-pub async fn mark_all_due(
+/// Prepares the pages of a site for crawl number `seq`: nothing waits for a
+/// scan any more, except the `always_scan` pages. The crawl starts from them,
+/// so they are reached and due.
+pub async fn begin_crawl(
     conn: &mut SqliteConnection,
     site_id: i64,
+    seq: i64,
     now: UnixSeconds,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE pages SET next_scan_at = ?, attempt = 0 WHERE site_id = ?")
-        .bind(now)
+    sqlx::query("UPDATE pages SET next_scan_at = NULL, attempt = 0 WHERE site_id = ?")
         .bind(site_id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "UPDATE pages SET crawl_seq = ?, next_scan_at = ? WHERE site_id = ? AND always_scan = 1",
+    )
+    .bind(seq)
+    .bind(now)
+    .bind(site_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Whether pages of a site still wait for a scan, now or at a later time (a
+/// retry). A crawl has ended when none does.
+pub async fn has_pending(conn: &mut SqliteConnection, site_id: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pages WHERE site_id = ? AND next_scan_at IS NOT NULL)",
+    )
+    .bind(site_id)
+    .fetch_one(conn)
+    .await
+}
+
+/// Deletes the pages of a site that crawl number `seq` did not reach, with
+/// their issues. Returns how many there were.
+pub async fn delete_unreached(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    seq: i64,
+) -> sqlx::Result<u64> {
+    let result = sqlx::query("DELETE FROM pages WHERE site_id = ? AND crawl_seq < ?")
+        .bind(site_id)
+        .bind(seq)
         .execute(conn)
         .await?;
-    Ok(())
+    Ok(result.rows_affected())
 }
 
 /// Deletes all pages and all issues (page and site level) of a site.
@@ -309,20 +362,7 @@ pub async fn next_due(
     .await
 }
 
-/// Whether the site has due pages that were never scanned: it is discovering
-/// and crawled at its fast pace. The same rule as `pages_new` in `site_overview`.
-pub async fn has_new(pool: &SqlitePool, site_id: i64, now: UnixSeconds) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pages
-                         WHERE site_id = ? AND next_scan_at <= ? AND last_scanned_at IS NULL)",
-    )
-    .bind(site_id)
-    .bind(now)
-    .fetch_one(pool)
-    .await
-}
-
-/// When the earliest page of a site becomes due; `None` for a site without pages.
+/// When the earliest waiting page of a site becomes due; `None` if none waits.
 pub async fn earliest_due_at(pool: &SqlitePool, site_id: i64) -> sqlx::Result<Option<UnixSeconds>> {
     sqlx::query_scalar("SELECT MIN(next_scan_at) FROM pages WHERE site_id = ?")
         .bind(site_id)
@@ -385,19 +425,19 @@ pub async fn record_retry(
     Ok(())
 }
 
-/// Records the result of a finished scan and schedules the next one.
+/// Records the result of a finished scan. The page waits for nothing after
+/// it: the next crawl scans it again.
 pub async fn record_result(
     conn: &mut SqliteConnection,
     page_id: i64,
     result: &ScanResult,
     now: UnixSeconds,
-    next_scan_at: UnixSeconds,
 ) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE pages SET
              status = ?, fetch_error = ?, content_type = ?, redirect_to = ?,
              response_ms = ?, title = ?, indexable = ?, not_found_streak = ?,
-             attempt = 0, last_scanned_at = ?, next_scan_at = ?,
+             attempt = 0, last_scanned_at = ?, next_scan_at = NULL,
              scan_count = scan_count + 1
          WHERE id = ?",
     )
@@ -410,7 +450,6 @@ pub async fn record_result(
     .bind(result.indexable)
     .bind(result.not_found_streak)
     .bind(now)
-    .bind(next_scan_at)
     .bind(page_id)
     .execute(conn)
     .await?;
@@ -426,7 +465,8 @@ pub async fn source_of(
     page_id: i64,
 ) -> sqlx::Result<Option<PageSource>> {
     sqlx::query_as(
-        "SELECT p.source_kind AS kind, p.source_page_id AS page_id, sp.path AS path
+        "SELECT p.source_kind AS kind, p.source_page_id AS page_id, sp.path AS path,
+                p.crawl_seq AS crawl_seq
            FROM pages p LEFT JOIN pages sp ON sp.id = p.source_page_id
           WHERE p.id = ?",
     )
@@ -437,10 +477,12 @@ pub async fn source_of(
 
 /// The pages that were found through the given page.
 pub async fn children(conn: &mut SqliteConnection, page_id: i64) -> sqlx::Result<Vec<ChildPage>> {
-    sqlx::query_as("SELECT id, path, source_kind FROM pages WHERE source_page_id = ? ORDER BY path")
-        .bind(page_id)
-        .fetch_all(conn)
-        .await
+    sqlx::query_as(
+        "SELECT id, path, source_kind, crawl_seq FROM pages WHERE source_page_id = ? ORDER BY path",
+    )
+    .bind(page_id)
+    .fetch_all(conn)
+    .await
 }
 
 /// Changes how the source of a page leads to it.
@@ -457,27 +499,35 @@ pub async fn set_source_kind(
     Ok(())
 }
 
-/// Number of pages of a site.
-pub async fn count(conn: &mut SqliteConnection, site_id: i64) -> sqlx::Result<i64> {
-    sqlx::query_scalar("SELECT COUNT(*) FROM pages WHERE site_id = ?")
+/// Number of pages of a site that crawl number `seq` has reached.
+pub async fn count_reached(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    seq: i64,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM pages WHERE site_id = ? AND crawl_seq >= ?")
         .bind(site_id)
+        .bind(seq)
         .fetch_one(conn)
         .await
 }
 
-/// Adds a page found on `source_page_id`, due at once. A path that is already
-/// known keeps its record and its source. Returns whether a page was added.
+/// Adds a page found on `source_page_id`, due at once, as part of crawl
+/// number `seq`. A path that is already known keeps its record. Returns
+/// whether a page was added.
 pub async fn insert_found(
     conn: &mut SqliteConnection,
     site_id: i64,
     source_page_id: i64,
     kind: SourceKind,
     path: &str,
+    seq: i64,
     now: UnixSeconds,
 ) -> sqlx::Result<bool> {
     let result = sqlx::query(
-        "INSERT INTO pages (site_id, path, source_kind, source_page_id, discovered_at, next_scan_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        "INSERT INTO pages (site_id, path, source_kind, source_page_id, discovered_at,
+                            next_scan_at, crawl_seq)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (site_id, path) DO NOTHING",
     )
     .bind(site_id)
@@ -486,9 +536,62 @@ pub async fn insert_found(
     .bind(source_page_id)
     .bind(now)
     .bind(now)
+    .bind(seq)
     .execute(conn)
     .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// A known page that crawl number `seq` has not reached yet is reached now,
+/// through a link on `source_page_id`: that page becomes its source, and it
+/// is due. Returns whether there was such a page.
+pub async fn reach_found(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    source_page_id: i64,
+    kind: SourceKind,
+    path: &str,
+    seq: i64,
+    now: UnixSeconds,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE pages SET
+             crawl_seq = ?, next_scan_at = ?, attempt = 0,
+             source_kind = ?, source_page_id = ?, source_url = NULL
+         WHERE site_id = ? AND path = ? AND crawl_seq < ?",
+    )
+    .bind(seq)
+    .bind(now)
+    .bind(kind.as_str())
+    .bind(source_page_id)
+    .bind(site_id)
+    .bind(path)
+    .bind(seq)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// The pages found through `page_id` that crawl number `seq` has not reached
+/// yet are taken along: the page could not say what it links to now, so what
+/// it linked to before stays and is scanned. Returns how many there were.
+pub async fn carry_over_children(
+    conn: &mut SqliteConnection,
+    page_id: i64,
+    seq: i64,
+    now: UnixSeconds,
+) -> sqlx::Result<u64> {
+    let result = sqlx::query(
+        "UPDATE pages SET crawl_seq = ?, next_scan_at = ?, attempt = 0
+          WHERE source_page_id = ? AND crawl_seq < ?",
+    )
+    .bind(seq)
+    .bind(now)
+    .bind(page_id)
+    .bind(seq)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 // --- sitemaps -----------------------------------------------------------------
@@ -516,40 +619,82 @@ pub async fn mark_in_sitemap(
     Ok(result.rows_affected() > 0)
 }
 
-/// Adds a page that is only known from a sitemap, due at once.
+/// Adds a page that a sitemap lists, due at once, as part of crawl number
+/// `seq`. A path that is already known keeps its record. Returns whether a
+/// page was added.
 pub async fn insert_from_sitemap(
     conn: &mut SqliteConnection,
     site_id: i64,
     path: &str,
     sitemap_url: &str,
+    seq: i64,
     now: UnixSeconds,
-) -> sqlx::Result<()> {
-    sqlx::query(
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
         "INSERT INTO pages (site_id, path, source_kind, source_url, in_sitemap,
-                            discovered_at, next_scan_at)
-         VALUES (?, ?, 'sitemap', ?, 1, ?, ?)",
+                            discovered_at, next_scan_at, crawl_seq)
+         VALUES (?, ?, 'sitemap', ?, 1, ?, ?, ?)
+         ON CONFLICT (site_id, path) DO NOTHING",
     )
     .bind(site_id)
     .bind(path)
     .bind(sitemap_url)
     .bind(now)
     .bind(now)
+    .bind(seq)
     .execute(conn)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() > 0)
 }
 
-/// The pages of a site that are only known from a sitemap.
-pub async fn sitemap_pages(
+/// A known page that crawl number `seq` has not reached yet is reached now,
+/// through a sitemap: the sitemap becomes its source, and it is due. Returns
+/// whether there was such a page.
+pub async fn reach_from_sitemap(
     conn: &mut SqliteConnection,
     site_id: i64,
-) -> sqlx::Result<Vec<ChildPage>> {
-    sqlx::query_as(
-        "SELECT id, path, source_kind FROM pages WHERE site_id = ? AND source_kind = 'sitemap'",
+    path: &str,
+    sitemap_url: &str,
+    seq: i64,
+    now: UnixSeconds,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE pages SET
+             crawl_seq = ?, next_scan_at = ?, attempt = 0,
+             source_kind = 'sitemap', source_page_id = NULL, source_url = ?
+         WHERE site_id = ? AND path = ? AND crawl_seq < ?",
     )
+    .bind(seq)
+    .bind(now)
+    .bind(sitemap_url)
     .bind(site_id)
-    .fetch_all(conn)
-    .await
+    .bind(path)
+    .bind(seq)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// The pages only known from a sitemap that crawl number `seq` has not
+/// reached yet are taken along: the sitemaps could not be read in full, so
+/// what they listed before stays and is scanned.
+pub async fn carry_over_sitemap_pages(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    seq: i64,
+    now: UnixSeconds,
+) -> sqlx::Result<u64> {
+    let result = sqlx::query(
+        "UPDATE pages SET crawl_seq = ?, next_scan_at = ?, attempt = 0
+          WHERE site_id = ? AND source_kind = 'sitemap' AND crawl_seq < ?",
+    )
+    .bind(seq)
+    .bind(now)
+    .bind(site_id)
+    .bind(seq)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 /// Whether none of the `always_scan` pages of a site could be reached: each
@@ -618,7 +763,7 @@ pub async fn list_overview(
             " ORDER BY p.open_errors DESC, p.open_warnings DESC, p.path, p.id"
         }
         PageSort::LastScannedDesc => " ORDER BY p.last_scanned_at DESC NULLS LAST, p.path, p.id",
-        PageSort::NextScan => " ORDER BY p.next_scan_at, p.path, p.id",
+        PageSort::NextScan => " ORDER BY p.next_scan_at NULLS LAST, p.path, p.id",
     });
     select.push(" LIMIT ").push_bind(limit);
     select.push(" OFFSET ").push_bind(offset);

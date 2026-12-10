@@ -16,7 +16,7 @@ const routes = [
   [/^\/issues$/, allIssuesView],
   [/^\/sites\/(\d+)$/, (context, id) => siteView(context, id, 'pages')],
   [/^\/sites\/(\d+)\/pages\/(\d+)$/, (context, id, pageId) => siteView(context, id, 'pages', pageId)],
-  [/^\/sites\/(\d+)\/(pages|issues|ignore-rules|settings)$/, siteView],
+  [/^\/sites\/(\d+)\/(pages|issues|dns|ignore-rules|settings)$/, siteView],
 ];
 
 const app = document.getElementById('app');

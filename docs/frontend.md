@@ -82,7 +82,8 @@ API URL, and the API domain needs HTTPS of its own.
 Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is needed.
 
 ### Sites (`#/sites`)
-- Table: name, origin, state, pages, queued pages, errors, warnings, last scan.
+- Table: name, origin, state, pages, queued pages, errors, warnings, last scan,
+  how long the last crawl took.
 - Filter by state and "has issues", search by name or origin.
 - "Add site" form: URL (reduced to its origin, shown as a preview), name,
   `expect_noindex`.
@@ -93,21 +94,23 @@ Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is need
 - Uses `GET /issues`.
 
 ### Site (`#/sites/{id}`)
-- Header: state, current page, queued and new pages, next due time, throttling,
+- Header: state, current page, queued and new pages, the crawl rate, how long
+  the last crawl took and for how many pages, when the next one begins, throttling,
   and the number of linked files (PDFs, downloads). Those are not listed as
   pages; only the list of what was found through one page shows them.
 - Buttons: **Start**, **Stop**, **Rescan** (with a separate, confirmed
   "forget all pages and start over").
 - Site-level issues, if any.
-- Tabs: Pages, Issues, Ignore rules, Settings.
-- Refreshes its header every 10 s while the site is `discovering`, `crawling`
+- Tabs: Pages, Issues, DNS, Ignore rules, Settings.
+- Refreshes its header every 10 s while the site is `crawling`
   or `throttled`,
   and once a minute otherwise.
 
 ### Pages tab (`#/sites/{id}/pages`)
 - Tag bar from `GET /sites/{id}/tags` with counts; clicking a tag filters.
 - Toggle "only pages with issues" (on by default).
-- Table: path, state, status, tags, last scanned. Search by path.
+- Table: path, state, status, tags, last scanned. Search by path. A tag
+  shows a count when the page has several issues of that kind ("broken_link ×2").
 - Button **Rescan listed**: scans every page the current filters match again
   (all of them, not only the ones on screen), after a confirmation that names
   the number.
@@ -130,13 +133,22 @@ Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is need
   they are switched off in the settings.
 - Uses `GET /sites/{id}/issues`, `POST …/ignore`, `GET /kinds` for the filter.
 
+### DNS tab (`#/sites/{id}/dns`)
+- Table of the records the site has now: name, type, values, when they last
+  changed, when they were last looked up.
+- Below it the history of changes, newest first: when, name, type, the values
+  that went and the values that came.
+- Button **Look up now**.
+- For a development or staging site only a note that DNS is not tracked.
+- Uses `GET /sites/{id}/dns`, `GET …/dns/changes`, `POST …/dns/check`.
+
 ### Ignore rules tab (`#/sites/{id}/ignore-rules`)
 - Table: kind, path or pattern, note, number of issues it silences, **Delete**.
 - Form to add a rule by pattern (e.g. `link_not_canonical` on `^/kategorie/`).
 - Uses `GET` / `POST` / `DELETE /sites/{id}/ignore-rules`.
 
 ### Settings tab (`#/sites/{id}/settings`)
-- Name, `expect_noindex`, `always_scan` paths, the two paces (new pages, rescans), `max_pages`,
+- Name, `expect_noindex`, `always_scan` paths, the crawl rate in pages per minute, `max_pages`,
   exclude patterns, pagination wrappers, ignored query parameters, the parameters that are no
   difference to a canonical URL, error patterns, disabled checks,
   notification emails.

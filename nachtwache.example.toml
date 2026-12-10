@@ -30,11 +30,6 @@ var_dir = "var"
 # Requests in flight at the same time, across all sites.
 # max_concurrent_requests = 16
 
-# Ceiling on the requests per minute to one IP address, across all sites.
-# The pace is set per site; this only bounds the sum when many sites on one
-# server are crawled at the same time. Requests over it wait. 0 = no ceiling.
-# per_ip_max_per_minute = 120
-
 # A request that takes longer than this many seconds counts as failed.
 # request_timeout_s = 30
 
@@ -43,5 +38,6 @@ var_dir = "var"
 # bytes on the wire. A number of bytes, or K, M, G in steps of 1024.
 # max_body_bytes = "5M"
 
-# Hours until a scanned page is due again.
+# Hours from the start of one crawl of a site to the start of the next. A crawl
+# that takes longer is followed by the next one directly.
 # rescan_after_h = 24

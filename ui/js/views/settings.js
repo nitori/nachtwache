@@ -15,10 +15,8 @@ export function settingsTab(site) {
   const name = text(site.name, { required: true });
   const noindex = h('input', { type: 'checkbox', checked: site.expect_noindex });
   const alwaysScan = list(site.always_scan, '/');
-  const intervalMin = number(settings.interval_min_s, 0);
-  const intervalMax = number(settings.interval_max_s, 0);
-  const discoverMin = number(settings.discover_interval_min_s, 0);
-  const discoverMax = number(settings.discover_interval_max_s, 0);
+  const rate = number(settings.pages_per_minute, 1);
+  rate.max = 600;
   const maxPages = number(settings.max_pages, 1);
   const exclude = list(settings.exclude_patterns, '^/suche/');
   const ignoreParams = list(settings.ignore_query_params, '^utm_');
@@ -60,10 +58,7 @@ export function settingsTab(site) {
           expect_noindex: noindex.checked,
           always_scan: lines(alwaysScan.value),
           settings: {
-            interval_min_s: Number(intervalMin.value),
-            interval_max_s: Number(intervalMax.value),
-            discover_interval_min_s: Number(discoverMin.value),
-            discover_interval_max_s: Number(discoverMax.value),
+            pages_per_minute: Number(rate.value),
             max_pages: Number(maxPages.value),
             exclude_patterns: lines(exclude.value),
             ignore_query_params: lines(ignoreParams.value),
@@ -111,23 +106,11 @@ export function settingsTab(site) {
         'div',
         { class: 'row' },
         field(
-          'Pause between requests: new pages, from (s)',
-          discoverMin,
-          'The fast pace, used while the site has pages that were never scanned.',
+          'Pages per minute',
+          rate,
+          'How many pages of this site are requested per minute, 1 to 600. The site is slowed down by itself while its server answers with errors.',
         ),
-        field('to (s)', discoverMax),
         field('Most pages kept', maxPages),
-      ),
-      h(
-        'div',
-        { class: 'row' },
-        field(
-          'Pause between requests: rescans, from (s)',
-          intervalMin,
-          'The slow pace, used for the daily rescans of known pages.',
-        ),
-        field('to (s)', intervalMax),
-        h('div', { class: 'field' }),
       ),
       h(
         'div',

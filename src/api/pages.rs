@@ -1,5 +1,7 @@
 //! Page endpoints of a site. See `docs/api.md`.
 
+use std::collections::BTreeMap;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -40,6 +42,8 @@ struct PageResponse {
     url: String,
     state: PageState,
     tags: Vec<String>,
+    /// The open issues behind each tag; a page can have several of one kind.
+    tag_counts: BTreeMap<String, i64>,
     status: Option<i64>,
     fetch_error: Option<String>,
     content_type: Option<String>,
@@ -54,7 +58,8 @@ struct PageResponse {
     open_warnings: i64,
     discovered_at: ApiTime,
     last_scanned_at: Option<ApiTime>,
-    next_scan_at: ApiTime,
+    /// `null` for a page that waits for nothing: the next crawl scans it.
+    next_scan_at: Option<ApiTime>,
 }
 
 /// Where a page was found.
@@ -104,6 +109,7 @@ impl PageResponse {
                 row.state
             },
             tags,
+            tag_counts: row.tag_counts.0.clone(),
             status: page.status,
             fetch_error: page.fetch_error.clone(),
             content_type: page.content_type.clone(),
@@ -124,7 +130,7 @@ impl PageResponse {
             discovered_at: page.discovered_at.into(),
             last_scanned_at: ApiTime::opt(page.last_scanned_at),
             // 0 marks an explicitly requested scan; it is due "now", not in 1970.
-            next_scan_at: page.next_scan_at.max(page.discovered_at).into(),
+            next_scan_at: ApiTime::opt(page.next_scan_at.map(|at| at.max(page.discovered_at))),
         }
     }
 }

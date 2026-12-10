@@ -49,10 +49,6 @@ pub struct Config {
     pub user_agent: String,
     /// Requests in flight at the same time, across all sites.
     pub max_concurrent_requests: usize,
-    /// Ceiling on the requests per minute to one IP address, across all
-    /// sites. Pacing is per site; this only bounds the sum when many sites
-    /// of one server are crawled at once. 0 switches it off.
-    pub per_ip_max_per_minute: u32,
     /// A request that takes longer than this many seconds counts as failed.
     pub request_timeout_s: u64,
     /// Bodies are read up to this size; the rest is cut off and the page gets
@@ -60,7 +56,8 @@ pub struct Config {
     /// the bytes on the wire. A number of bytes, or a text like `5M`.
     #[serde(deserialize_with = "crate::size::deserialize")]
     pub max_body_bytes: usize,
-    /// Hours until a scanned page is due again.
+    /// Hours from the start of one crawl of a site to the start of the next.
+    /// A crawl that takes longer is followed by the next one directly.
     pub rescan_after_h: i64,
 }
 
@@ -74,7 +71,6 @@ impl Default for Config {
             static_dir: None,
             user_agent: concat!("nachtwache/", env!("CARGO_PKG_VERSION")).to_owned(),
             max_concurrent_requests: 16,
-            per_ip_max_per_minute: 120,
             request_timeout_s: 30,
             max_body_bytes: 5 * 1024 * 1024,
             rescan_after_h: 24,

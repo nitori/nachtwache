@@ -7,6 +7,7 @@ pub mod checks;
 pub mod config;
 pub mod crawl;
 pub mod db;
+pub mod dns;
 pub mod html;
 pub mod issues;
 pub mod origin;

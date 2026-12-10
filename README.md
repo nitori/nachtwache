@@ -14,8 +14,9 @@ mostly TYPO3 and WordPress, without looking at each one by hand.
 - **Crawls each site completely**, following links from the start page and
   reading `robots.txt` and the sitemaps. A site is one origin (scheme, host
   and port); other origins are not crawled.
-- **Scans every page again about once a day**, without a nightly batch: each
-  page has its own due time, each site its own pace.
+- **Crawls it again about once a day**, without a nightly batch: each site
+  has its own rhythm and its own rate. Pages a crawl no longer reaches are
+  dropped, and each site says how long its last crawl took.
 - **Checks every response** and turns what it finds into issues, which open
   and resolve by themselves:
   - HTTP errors, failed requests, redirects
@@ -25,9 +26,13 @@ mostly TYPO3 and WordPress, without looking at each one by hand.
   - WordPress: critical errors, database errors
   - PHP error output, empty pages, very large pages
   - text patterns of your own, per site
-- **Is polite.** New pages are fetched every 1–5 seconds, rescans every 30–60
-  seconds per site. Temporary faults (429, 5xx, timeouts) are retried and slow
+- **Is polite.** Each site has its own rate, 10 pages per minute by default.
+  Temporary faults (429, 5xx, timeouts) are retried and slow
   the site down before they become issues.
+- **Tracks DNS records.** The `A`, `AAAA`, `CNAME`, `MX`, `NS` and `TXT`
+  records of each site's host and of its registrable domain, and the DMARC
+  record, are looked up once a day. Every change is kept, so a lost SPF record
+  or a moved address can be traced. Development and staging sites are left out.
 - **Lets you silence what is intended** with ignore rules per site.
 
 Uptime monitoring is not in scope. The email digest of new issues is planned

@@ -59,8 +59,7 @@ async fn create_reduces_the_url_to_its_origin() {
     assert_eq!(site["name"], "example.org");
     assert_eq!(site["expect_noindex"], false);
     assert_eq!(site["always_scan"], json!(["/"]));
-    assert_eq!(site["settings"]["interval_min_s"], 30);
-    assert_eq!(site["settings"]["interval_max_s"], 60);
+    assert_eq!(site["settings"]["pages_per_minute"], 10);
     assert_eq!(site["settings"]["max_pages"], 5000);
     // Starts with the usual tracking parameters.
     let ignored = site["settings"]["canonical_ignore_params"]
@@ -97,7 +96,7 @@ async fn create_accepts_name_flags_and_partial_settings() {
     assert_eq!(site["settings"]["max_pages"], 200);
     assert_eq!(site["settings"]["exclude_patterns"], json!(["^/suche/"]));
     // Untouched settings keep their defaults.
-    assert_eq!(site["settings"]["interval_min_s"], 30);
+    assert_eq!(site["settings"]["pages_per_minute"], 10);
     assert_eq!(site["crawl"]["pages_total"], 2);
 }
 
@@ -108,16 +107,15 @@ async fn a_new_site_is_due_for_crawling() {
         .post("/api/v1/sites", json!({ "url": "example.org" }))
         .await;
 
-    // Its one page was never scanned: the fast pace applies.
-    assert_eq!(site["state"], "discovering");
+    // Its one page was never scanned; the first crawl is about to begin.
+    assert_eq!(site["state"], "crawling");
     assert_eq!(site["crawl"]["pages_new"], 1);
-    assert_eq!(site["crawl"]["interval_s"], 1);
-    assert_eq!(site["settings"]["discover_interval_min_s"], 1);
-    assert_eq!(site["settings"]["discover_interval_max_s"], 5);
+    assert_eq!(site["crawl"]["pages_per_minute"], 10.0);
     assert_eq!(site["crawl"]["pages_total"], 1);
     assert_eq!(site["crawl"]["pages_queued"], 1);
     assert_eq!(site["crawl"]["pages_retrying"], 0);
-    assert!(site["crawl"]["next_due_at"].is_null());
+    assert!(site["crawl"]["started_at"].is_null());
+    assert!(site["crawl"]["last_duration_s"].is_null());
     assert!(site["crawl"]["last_scan_at"].is_null());
     assert_eq!(
         site["issues"],
@@ -152,7 +150,7 @@ async fn invalid_input_is_reported_per_field() {
                 "name": "   ",
                 "always_scan": ["no-slash"],
                 "settings": {
-                    "interval_min_s": -1,
+                    "pages_per_minute": 0,
                     "exclude_patterns": ["(unclosed"],
                     "pagination_selectors": ["ul["],
                     "notify_emails": ["nope"]
@@ -168,7 +166,7 @@ async fn invalid_input_is_reported_per_field() {
         "url",
         "name",
         "always_scan",
-        "settings.interval_min_s",
+        "settings.pages_per_minute",
         "settings.exclude_patterns",
         "settings.pagination_selectors",
         "settings.notify_emails",
@@ -246,16 +244,17 @@ async fn patch_changes_only_what_is_given() {
     assert_eq!(site["expect_noindex"], true);
     assert_eq!(site["settings"]["max_pages"], 100);
     assert_eq!(site["settings"]["error_patterns"], json!(["Fehler \\d+"]));
-    assert_eq!(site["settings"]["interval_max_s"], 60);
+    assert_eq!(site["settings"]["pages_per_minute"], 10);
     assert_eq!(site["origin"], "https://example.org");
 
     // A second patch keeps what the first one set.
     let (_, site) = app
-        .patch(&path, json!({ "settings": { "interval_max_s": 90 } }))
+        .patch(&path, json!({ "settings": { "pages_per_minute": 30 } }))
         .await;
     assert_eq!(site["name"], "Example GmbH");
     assert_eq!(site["settings"]["max_pages"], 100);
-    assert_eq!(site["settings"]["interval_max_s"], 90);
+    assert_eq!(site["settings"]["pages_per_minute"], 30);
+    assert_eq!(site["crawl"]["pages_per_minute"], 30.0);
 }
 
 #[tokio::test]
@@ -264,12 +263,17 @@ async fn patch_validates_against_the_merged_settings() {
     let id = app.create_site("example.org").await;
     let path = format!("/api/v1/sites/{id}");
 
-    // 10 is below the stored interval_min_s of 30.
     let (status, body) = app
-        .patch(&path, json!({ "settings": { "interval_max_s": 10 } }))
+        .patch(&path, json!({ "settings": { "pages_per_minute": 601 } }))
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert!(body["fields"]["settings.interval_max_s"].is_string());
+    assert!(body["fields"]["settings.pages_per_minute"].is_string());
+
+    // The settings that were replaced by the rate are no longer known.
+    let (status, body) = app
+        .patch(&path, json!({ "settings": { "interval_min_s": 30 } }))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 
     let (status, _) = app
         .patch(&path, json!({ "origin": "https://other.org" }))
@@ -345,11 +349,20 @@ async fn state_of(app: &TestApp, id: i64) -> Value {
     site
 }
 
-/// Pretends every page of the site was just scanned and is due in a day.
+/// Pretends the first crawl of the site has just ended, after a minute.
 async fn finish_all_pages(app: &TestApp, id: i64) {
     sqlx::query(
-        "UPDATE pages SET last_scanned_at = unixepoch(), next_scan_at = unixepoch() + 86400
+        "UPDATE pages SET last_scanned_at = unixepoch(), next_scan_at = NULL, crawl_seq = 1
          WHERE site_id = ?",
+    )
+    .bind(id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE sites SET crawl_seq = 1, crawl_started_at = unixepoch() - 60,
+                          crawl_finished_at = unixepoch(), last_crawl_s = 60, last_crawl_pages = 1
+         WHERE id = ?",
     )
     .bind(id)
     .execute(&app.state.db)
@@ -366,8 +379,21 @@ async fn a_site_with_nothing_due_is_idle() {
     let site = state_of(&app, id).await;
     assert_eq!(site["state"], "idle");
     assert_eq!(site["crawl"]["pages_queued"], 0);
-    assert!(site["crawl"]["next_due_at"].is_string());
     assert!(site["crawl"]["last_scan_at"].is_string());
+    // How long the crawl took, and when the next one begins: a day after
+    // this one began.
+    assert_eq!(site["crawl"]["last_duration_s"], 60);
+    assert_eq!(site["crawl"]["last_pages"], 1);
+    assert!(site["crawl"]["finished_at"].is_string());
+    let at = |field: &str| {
+        site["crawl"][field]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_second()
+    };
+    assert_eq!(at("next_crawl_at"), at("started_at") + 86_400);
 }
 
 #[tokio::test]
@@ -385,7 +411,7 @@ async fn stop_and_start() {
 
     let (status, site) = app.post_empty(&format!("{base}/start")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(site["state"], "discovering");
+    assert_eq!(site["state"], "crawling");
 
     for action in ["start", "stop", "rescan"] {
         let (status, _) = app
@@ -427,12 +453,15 @@ async fn rescan_makes_everything_due_and_resets_throttling() {
 
     let (status, site) = app.post_empty(&format!("{base}/rescan")).await;
     assert_eq!(status, StatusCode::OK, "{site}");
-    // A rescan of known pages goes at the slow pace.
     assert_eq!(site["state"], "crawling");
     assert_eq!(site["crawl"]["pages_queued"], 1);
     assert_eq!(site["crawl"]["pages_new"], 0);
-    assert_eq!(site["crawl"]["interval_s"], 30);
+    assert_eq!(site["crawl"]["pages_per_minute"], 10.0);
     assert!(site["crawl"]["throttled_until"].is_null());
+    // A new crawl runs; the last one keeps its numbers until this one ends.
+    assert!(site["crawl"]["finished_at"].is_null());
+    assert!(site["crawl"]["next_crawl_at"].is_null());
+    assert_eq!(site["crawl"]["last_duration_s"], 60);
     // The page is kept, with its history.
     assert!(site["crawl"]["last_scan_at"].is_string());
 }
@@ -451,9 +480,9 @@ async fn a_slowed_down_site_is_throttled() {
 
     let site = state_of(&app, id).await;
     assert_eq!(site["state"], "throttled");
-    // The slow-down stretches whichever pace applies: here the fast one of a
-    // site that was never scanned, 1 s doubled.
-    assert_eq!(site["crawl"]["interval_s"], 2);
+    // The slow-down halves the rate; the setting stays what it is.
+    assert_eq!(site["crawl"]["pages_per_minute"], 5.0);
+    assert_eq!(site["settings"]["pages_per_minute"], 10);
     assert!(site["crawl"]["throttled_until"].is_string());
 }
 

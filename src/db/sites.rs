@@ -17,10 +17,7 @@ pub struct SiteRow {
     pub expect_noindex: bool,
     pub stopped: bool,
 
-    pub interval_min_s: i64,
-    pub interval_max_s: i64,
-    pub discover_interval_min_s: i64,
-    pub discover_interval_max_s: i64,
+    pub pages_per_minute: i64,
     pub max_pages: i64,
     pub exclude_patterns: Json<Vec<String>>,
     pub ignore_query_params: Json<Vec<String>>,
@@ -35,7 +32,18 @@ pub struct SiteRow {
     pub fault_streak: i64,
     pub clean_streak: i64,
     pub last_request_at: Option<UnixSeconds>,
+    /// When the sitemaps were read in the current crawl; `None` if not yet.
     pub sitemap_checked_at: Option<UnixSeconds>,
+
+    /// Number of the current (or last) crawl; 0 before the first.
+    pub crawl_seq: i64,
+    pub crawl_started_at: Option<UnixSeconds>,
+    /// `None` while the crawl runs.
+    pub crawl_finished_at: Option<UnixSeconds>,
+    /// How long the last finished crawl took, in seconds.
+    pub last_crawl_s: Option<i64>,
+    /// How many pages and files the last finished crawl left.
+    pub last_crawl_pages: Option<i64>,
 
     pub created_at: UnixSeconds,
     pub updated_at: UnixSeconds,
@@ -52,13 +60,25 @@ impl SiteRow {
         }
     }
 
+    /// Whether a crawl is running: one has started and has not ended.
+    pub fn crawl_running(&self) -> bool {
+        self.crawl_started_at.is_some() && self.crawl_finished_at.is_none()
+    }
+
+    /// When the next crawl begins: `every_s` after the last one began, or
+    /// now if there was none. `None` while a crawl runs.
+    pub fn next_crawl_at(&self, every_s: i64, now: UnixSeconds) -> Option<UnixSeconds> {
+        match (self.crawl_started_at, self.crawl_finished_at) {
+            (None, _) => Some(now),
+            (Some(_), None) => None,
+            (Some(started_at), Some(finished_at)) => Some((started_at + every_s).max(finished_at)),
+        }
+    }
+
     /// The user-changeable settings of the site.
     pub fn settings(&self) -> SiteSettings {
         SiteSettings {
-            interval_min_s: self.interval_min_s,
-            interval_max_s: self.interval_max_s,
-            discover_interval_min_s: self.discover_interval_min_s,
-            discover_interval_max_s: self.discover_interval_max_s,
+            pages_per_minute: self.pages_per_minute,
             max_pages: self.max_pages,
             exclude_patterns: self.exclude_patterns.0.clone(),
             ignore_query_params: self.ignore_query_params.0.clone(),
@@ -83,12 +103,10 @@ pub struct SiteOverviewRow {
     pub pages_files: i64,
     pub pages_due: i64,
     pub pages_queued: i64,
-    /// Due pages that were never scanned. While there are any, the site is
-    /// crawled at its fast pace.
+    /// Due pages that were never scanned.
     pub pages_new: i64,
     pub pages_retrying: i64,
     pub last_scan_at: Option<UnixSeconds>,
-    pub next_due_at: Option<UnixSeconds>,
     pub open_errors: i64,
     pub open_warnings: i64,
     pub pages_with_issues: i64,
@@ -133,20 +151,16 @@ pub async fn insert(
     let result = sqlx::query(
         "INSERT INTO sites (
              origin, name, expect_noindex,
-             interval_min_s, interval_max_s,
-             discover_interval_min_s, discover_interval_max_s, max_pages,
+             pages_per_minute, max_pages,
              exclude_patterns, ignore_query_params, canonical_ignore_params,
              pagination_selectors, error_patterns, disabled_checks, notify_emails,
              created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(origin)
     .bind(values.name)
     .bind(values.expect_noindex)
-    .bind(s.interval_min_s)
-    .bind(s.interval_max_s)
-    .bind(s.discover_interval_min_s)
-    .bind(s.discover_interval_max_s)
+    .bind(s.pages_per_minute)
     .bind(s.max_pages)
     .bind(Json(&s.exclude_patterns))
     .bind(Json(&s.ignore_query_params))
@@ -173,8 +187,7 @@ pub async fn update(
     let result = sqlx::query(
         "UPDATE sites SET
              name = ?, expect_noindex = ?,
-             interval_min_s = ?, interval_max_s = ?,
-             discover_interval_min_s = ?, discover_interval_max_s = ?, max_pages = ?,
+             pages_per_minute = ?, max_pages = ?,
              exclude_patterns = ?, ignore_query_params = ?, canonical_ignore_params = ?,
              pagination_selectors = ?, error_patterns = ?, disabled_checks = ?, notify_emails = ?,
              updated_at = ?
@@ -182,10 +195,7 @@ pub async fn update(
     )
     .bind(values.name)
     .bind(values.expect_noindex)
-    .bind(s.interval_min_s)
-    .bind(s.interval_max_s)
-    .bind(s.discover_interval_min_s)
-    .bind(s.discover_interval_max_s)
+    .bind(s.pages_per_minute)
     .bind(s.max_pages)
     .bind(Json(&s.exclude_patterns))
     .bind(Json(&s.ignore_query_params))
@@ -286,6 +296,14 @@ pub async fn get(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<SiteRow>> {
         .await
 }
 
+/// One site as stored, read inside a transaction.
+pub async fn get_in(conn: &mut SqliteConnection, id: i64) -> sqlx::Result<Option<SiteRow>> {
+    sqlx::query_as("SELECT * FROM sites WHERE id = ?")
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+}
+
 /// Ids of the sites that should be crawled, i.e. all that aren't stopped.
 pub async fn crawlable_ids(pool: &SqlitePool) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar("SELECT id FROM sites WHERE stopped = 0 ORDER BY id")
@@ -348,7 +366,7 @@ pub async fn set_stopped(
 }
 
 /// Puts the crawl bookkeeping back to its initial values: not stopped, normal
-/// pace, no backoff, sitemap to be read again. Returns whether the site exists.
+/// pace, no backoff. Returns whether the site exists.
 pub async fn reset_crawl(
     conn: &mut SqliteConnection,
     id: i64,
@@ -357,7 +375,7 @@ pub async fn reset_crawl(
     let result = sqlx::query(
         "UPDATE sites SET
              stopped = 0, throttle_factor = 1, backoff_until = NULL,
-             fault_streak = 0, clean_streak = 0, sitemap_checked_at = NULL,
+             fault_streak = 0, clean_streak = 0,
              updated_at = ?
          WHERE id = ?",
     )
@@ -366,4 +384,58 @@ pub async fn reset_crawl(
     .execute(conn)
     .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// Begins a new crawl of a site: the next number, started now, sitemaps not
+/// read yet. Returns the number, or `None` if the site does not exist. The
+/// pages are prepared by [`super::pages::begin_crawl`].
+pub async fn begin_crawl(
+    conn: &mut SqliteConnection,
+    id: i64,
+    now: UnixSeconds,
+) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(
+        "UPDATE sites SET
+             crawl_seq = crawl_seq + 1, crawl_started_at = ?, crawl_finished_at = NULL,
+             sitemap_checked_at = NULL
+         WHERE id = ?
+         RETURNING crawl_seq",
+    )
+    .bind(now)
+    .bind(id)
+    .fetch_optional(conn)
+    .await
+}
+
+/// Ends the running crawl of a site and notes how long it took and how many
+/// pages it left.
+pub async fn finish_crawl(
+    conn: &mut SqliteConnection,
+    id: i64,
+    pages: i64,
+    now: UnixSeconds,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sites SET
+             crawl_finished_at = ?, last_crawl_s = ? - crawl_started_at, last_crawl_pages = ?
+         WHERE id = ? AND crawl_finished_at IS NULL",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(pages)
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The number of the current crawl of a site, as it is stored right now.
+pub async fn crawl_seq(conn: &mut SqliteConnection, id: i64) -> sqlx::Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT crawl_seq FROM sites WHERE id = ?")
+            .bind(id)
+            .fetch_optional(conn)
+            .await?
+            .unwrap_or(0),
+    )
 }

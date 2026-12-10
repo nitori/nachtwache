@@ -51,14 +51,30 @@ export function time(iso) {
   return h('time', { datetime: iso, title: iso }, text);
 }
 
+/** A number of seconds as people say it: "42 s", "14 min", "1 h 5 min". */
+export function duration(seconds) {
+  if (seconds == null) return h('span', { class: 'muted' }, '–');
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+  return `${Math.round(hours / 24)} days`;
+}
+
 /** A small coloured label: a state, a severity, a tag. */
 export function badge(text, kind = '') {
   return h('span', { class: `badge ${kind}` }, text);
 }
 
-/** The badge of a tag. `severity` colours it, if it is known. */
-export function tag(name, severity) {
-  return badge(name, name === 'ok' ? 'ok' : (severity ?? 'tag'));
+/**
+ * The badge of a tag. `severity` colours it, if it is known. `count` is the
+ * number of issues behind it on a page, shown when there are several.
+ */
+export function tag(name, severity, count = 1) {
+  const el = badge(count > 1 ? `${name} ×${count}` : name, name === 'ok' ? 'ok' : (severity ?? 'tag'));
+  if (count > 1) el.title = `${count} issues of this kind on the page`;
+  return el;
 }
 
 /**

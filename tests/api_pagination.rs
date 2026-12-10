@@ -116,16 +116,18 @@ async fn state_filter_accepts_several_values() {
     let (_, list) = app.get("/api/v1/sites?state=stopped").await;
     assert_eq!(names(&list), ["b.example.org"]);
 
-    // New sites have pages that were never scanned.
-    let (_, list) = app.get("/api/v1/sites?state=discovering").await;
-    assert_eq!(list["total"], 2);
+    // New sites are about to be crawled.
     let (_, list) = app.get("/api/v1/sites?state=crawling").await;
+    assert_eq!(list["total"], 2);
+    let (_, list) = app.get("/api/v1/sites?state=idle").await;
     assert_eq!(list["total"], 0);
 
-    let (_, list) = app
-        .get("/api/v1/sites?state=discovering&state=stopped")
-        .await;
+    let (_, list) = app.get("/api/v1/sites?state=crawling&state=stopped").await;
     assert_eq!(list["total"], 3);
+
+    // A state that no longer exists is not a filter.
+    let (status, _) = app.get("/api/v1/sites?state=discovering").await;
+    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
 
     let (_, list) = app.get("/api/v1/sites?has_issues=true").await;
     assert_eq!(list["total"], 0);

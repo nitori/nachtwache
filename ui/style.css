@@ -377,7 +377,6 @@ td .message {
 }
 
 .badge.info,
-.badge.state-discovering,
 .badge.state-crawling,
 .badge.state-fetching,
 .badge.state-queued {
@@ -549,4 +548,24 @@ textarea {
 
 .toast.bad {
   border-left: 4px solid var(--error);
+}
+
+/* --- DNS ----------------------------------------------------------------- */
+
+td.dns {
+  /* SPF and DKIM texts are long and have no spaces to break at. */
+  overflow-wrap: anywhere;
+}
+
+.dns-values li + li {
+  margin-top: 0.15rem;
+}
+
+.dns-values.removed code {
+  color: var(--error);
+  text-decoration: line-through;
+}
+
+.dns-values.added code {
+  color: var(--ok);
 }

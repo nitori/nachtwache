@@ -14,18 +14,57 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use tokio::sync::Notify;
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::config::Config;
 use crate::db;
 use crate::db::pages::PageRow;
+use crate::time::UnixSeconds;
 use fetch::Fetcher;
 use scan::{ScanContext, ScanOutcome};
 
 /// How often the supervisor compares workers and sites without being asked.
 const RECONCILE_EVERY: Duration = Duration::from_secs(30);
+
+/// Begins a new crawl of a site, whether or not one is running: it starts
+/// from the always-scan pages, and the sitemaps are read again. Nothing else
+/// waits for a scan any more. Returns whether the site exists.
+pub async fn begin(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    now: UnixSeconds,
+) -> sqlx::Result<bool> {
+    let Some(seq) = db::sites::begin_crawl(conn, site_id, now).await? else {
+        return Ok(false);
+    };
+    db::pages::begin_crawl(conn, site_id, seq, now).await?;
+    Ok(true)
+}
+
+/// Ends the running crawl of a site, if every page it reached has been
+/// scanned: the pages it did not reach are deleted with their issues, and
+/// the time it took is noted. Returns whether it ended.
+pub async fn finish_if_done(db: &SqlitePool, site_id: i64, now: UnixSeconds) -> sqlx::Result<bool> {
+    let mut tx = db.begin().await?;
+    let Some(site) = db::sites::get_in(&mut tx, site_id).await? else {
+        return Ok(false);
+    };
+    if !site.crawl_running() || db::pages::has_pending(&mut tx, site_id).await? {
+        return Ok(false);
+    }
+    let removed = db::pages::delete_unreached(&mut tx, site_id, site.crawl_seq).await?;
+    if removed > 0 {
+        // Issues about links to the deleted pages went with them.
+        db::issues::refresh_page_counters(&mut tx, site_id, None).await?;
+    }
+    let pages = db::pages::count_reached(&mut tx, site_id, site.crawl_seq).await?;
+    db::sites::finish_crawl(&mut tx, site_id, pages, now).await?;
+    tx.commit().await?;
+    tracing::debug!(site_id, pages, removed, "crawl finished");
+    Ok(true)
+}
 
 /// The page a site's worker is fetching right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,8 +96,7 @@ impl Tally {
     }
 
     /// The line for the log, or `None` if nothing happened. Starts over.
-    /// `held_back`: requests that waited for the ceiling per IP address.
-    fn summary(&mut self, minutes: u64, held_back: u64) -> Option<String> {
+    fn summary(&mut self, minutes: u64) -> Option<String> {
         let tally = std::mem::take(self);
         if tally.scanned == 0 && tally.retries == 0 {
             return None;
@@ -79,13 +117,6 @@ impl Tally {
                 ", {} request{} failed and will be retried",
                 tally.retries,
                 plural(tally.retries)
-            ));
-        }
-        if held_back > 0 {
-            line.push_str(&format!(
-                ", {} request{} waited for the limit per IP address",
-                held_back,
-                plural(held_back)
             ));
         }
         Some(line)
@@ -195,7 +226,7 @@ impl Crawler {
             ctx: ScanContext {
                 db,
                 fetcher: Arc::new(Fetcher::new(config)?),
-                rescan_after_s: config.rescan_after_h * 3600,
+                crawl_every_s: config.rescan_after_h * 3600,
             },
             handle,
         })
@@ -218,11 +249,7 @@ impl Crawler {
                 () = self.handle.shared.changed.notified() => {}
                 () = tokio::time::sleep(RECONCILE_EVERY) => {}
                 _ = summary.tick() => {
-                    let held_back = self.ctx.fetcher.take_held_back();
-                    let line = self
-                        .handle
-                        .tally()
-                        .summary(SUMMARY_EVERY.as_secs() / 60, held_back);
+                    let line = self.handle.tally().summary(SUMMARY_EVERY.as_secs() / 60);
                     if let Some(line) = line {
                         tracing::info!("{line}");
                     }
@@ -282,7 +309,7 @@ mod tests {
 
     #[test]
     fn a_quiet_period_has_no_summary() {
-        assert_eq!(Tally::default().summary(5, 0), None);
+        assert_eq!(Tally::default().summary(5), None);
     }
 
     #[test]
@@ -292,19 +319,18 @@ mod tests {
         tally.record(1, &ScanOutcome::Finished);
         tally.record(2, &ScanOutcome::Finished);
         assert_eq!(
-            tally.summary(5, 0).as_deref(),
+            tally.summary(5).as_deref(),
             Some("crawled 3 pages on 2 sites in the last 5 minutes")
         );
         // Counting starts over with every summary.
-        assert_eq!(tally.summary(5, 0), None);
+        assert_eq!(tally.summary(5), None);
 
         tally.record(7, &ScanOutcome::Retry { at: 0 });
         assert_eq!(
-            tally.summary(1, 2).as_deref(),
+            tally.summary(1).as_deref(),
             Some(
                 "crawled 0 pages on 1 site in the last 1 minute, \
-                 1 request failed and will be retried, \
-                 2 requests waited for the limit per IP address"
+                 1 request failed and will be retried"
             )
         );
     }

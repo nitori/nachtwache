@@ -1,7 +1,8 @@
 // One site: its state and controls on top, its tabs below.
 
 import { api } from '../api.js';
-import { badge, button, clip, fill, h, run, time } from '../util.js';
+import { badge, button, clip, duration, fill, h, run, time } from '../util.js';
+import { dnsTab } from './dns.js';
 import { ignoreRulesTab } from './ignore-rules.js';
 import { issuesTab, issueSummary } from './issues.js';
 import { pageDetail } from './page.js';
@@ -12,6 +13,7 @@ import { count } from './sites.js';
 const TABS = [
   ['pages', 'Pages'],
   ['issues', 'Issues'],
+  ['dns', 'DNS'],
   ['ignore-rules', 'Ignore rules'],
   ['settings', 'Settings'],
 ];
@@ -67,7 +69,7 @@ export async function siteView(context, id, tab, pageId) {
           site.state === 'stopped'
             ? button('Start', () => control('start', undefined, 'Started.'), 'primary')
             : button('Stop', () => control('stop', undefined, 'Stopped.')),
-          button('Rescan', () => control('rescan', undefined, 'Every page is due now.')),
+          button('Rescan', () => control('rescan', undefined, 'A new crawl has begun.')),
           button('Forget all pages…', forget, 'danger'),
         ),
       ),
@@ -78,15 +80,19 @@ export async function siteView(context, id, tab, pageId) {
         // PDFs and other downloads: checked for being there, not listed.
         crawl.files > 0 && fact('Linked files', crawl.files),
         fact('Queued', crawl.pages_queued),
-        // Never scanned yet. While there are any, the site is crawled fast.
+        // Never scanned yet.
         fact('New', crawl.pages_new),
         fact('Retrying', crawl.pages_retrying),
         fact('Errors', count(site.issues.errors, 'error')),
         fact('Warnings', count(site.issues.warnings, 'warning')),
         fact('Fetching', crawl.current_page ? clip(h('code', null, crawl.current_page)) : '–'),
         fact('Last scan', time(crawl.last_scan_at)),
-        fact('Next due', time(crawl.next_due_at)),
-        fact('Pause between requests', `${crawl.interval_s} s`),
+        // One full crawl after the other: the running one, the last one, the next one.
+        crawl.started_at && !crawl.finished_at && fact('Crawl running since', time(crawl.started_at)),
+        fact('Last crawl took', lastCrawl(crawl)),
+        crawl.finished_at && fact('Last crawl ended', time(crawl.finished_at)),
+        crawl.next_crawl_at && fact('Next crawl', time(crawl.next_crawl_at)),
+        fact('Pages per minute', rate(site)),
         crawl.throttled_until && fact('Backing off until', time(crawl.throttled_until)),
       ),
     );
@@ -116,7 +122,7 @@ export async function siteView(context, id, tab, pageId) {
   let ticks = 0;
   const timer = setInterval(() => {
     ticks += 1;
-    const busy = ['discovering', 'crawling', 'throttled'].includes(site.state);
+    const busy = ['crawling', 'throttled'].includes(site.state);
     if (document.hidden || !(busy || ticks % IDLE_EVERY === 0)) return;
     refresh().catch(() => {});
   }, REFRESH_MS);
@@ -127,6 +133,7 @@ export async function siteView(context, id, tab, pageId) {
     : await {
         pages: () => pagesTab(site),
         issues: () => issuesTab(site, refresh),
+        dns: () => dnsTab(site),
         'ignore-rules': () => ignoreRulesTab(site, refresh),
         settings: () => settingsTab(site),
       }[tab]();
@@ -146,6 +153,21 @@ export async function siteView(context, id, tab, pageId) {
     ),
     content,
   );
+}
+
+/** The rate the site is crawled at, and the one it is set to if it is slowed down. */
+function rate(site) {
+  const now = site.crawl.pages_per_minute;
+  const set = site.settings.pages_per_minute;
+  // Slowed down, the rate can drop below one page a minute.
+  const shown = Number(now.toFixed(now < 10 ? 1 : 0));
+  return now < set ? `${shown} (slowed down from ${set})` : `${shown}`;
+}
+
+/** How long the last finished crawl took and how many pages it left. */
+function lastCrawl(crawl) {
+  if (crawl.last_duration_s == null) return duration(null);
+  return `${duration(crawl.last_duration_s)} for ${crawl.last_pages} ${crawl.last_pages === 1 ? 'page' : 'pages'}`;
 }
 
 function fact(label, value) {
