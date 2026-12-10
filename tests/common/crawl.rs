@@ -39,10 +39,10 @@ impl Crawl {
         if site["settings"].is_null() {
             site["settings"] = json!({});
         }
-        site["settings"]["interval_min_s"] = json!(0);
-        site["settings"]["interval_max_s"] = json!(0);
-        site["settings"]["discover_interval_min_s"] = json!(0);
-        site["settings"]["discover_interval_max_s"] = json!(0);
+        // The fastest rate, for the tests that let the crawler run by itself.
+        if site["settings"]["pages_per_minute"].is_null() {
+            site["settings"]["pages_per_minute"] = json!(600);
+        }
         let (status, site) = app.post("/api/v1/sites", site).await;
         assert_eq!(status, StatusCode::CREATED, "{site}");
 

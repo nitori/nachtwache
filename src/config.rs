@@ -49,10 +49,6 @@ pub struct Config {
     pub user_agent: String,
     /// Requests in flight at the same time, across all sites.
     pub max_concurrent_requests: usize,
-    /// Ceiling on the requests per minute to one IP address, across all
-    /// sites. Pacing is per site; this only bounds the sum when many sites
-    /// of one server are crawled at once. 0 switches it off.
-    pub per_ip_max_per_minute: u32,
     /// A request that takes longer than this many seconds counts as failed.
     pub request_timeout_s: u64,
     /// Bodies are read up to this size; the rest is cut off and the page gets
@@ -74,7 +70,6 @@ impl Default for Config {
             static_dir: None,
             user_agent: concat!("nachtwache/", env!("CARGO_PKG_VERSION")).to_owned(),
             max_concurrent_requests: 16,
-            per_ip_max_per_minute: 120,
             request_timeout_s: 30,
             max_body_bytes: 5 * 1024 * 1024,
             rescan_after_h: 24,

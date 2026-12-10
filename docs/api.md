@@ -96,10 +96,7 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
   "expect_noindex": false,
   "always_scan": ["/"],
   "settings": {
-    "interval_min_s": 30,
-    "interval_max_s": 60,
-    "discover_interval_min_s": 1,
-    "discover_interval_max_s": 5,
+    "pages_per_minute": 10,
     "max_pages": 5000,
     "exclude_patterns": ["^/suche/"],
     "ignore_query_params": ["^utm_", "fbclid", "gclid"],
@@ -118,7 +115,7 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
     "current_page": "/produkte/alpha/",
     "last_scan_at": "2026-12-04T16:20:00Z",
     "next_due_at": null,
-    "interval_s": 45,
+    "pages_per_minute": 10,
     "throttled_until": null
   },
   "issues": {
@@ -135,17 +132,17 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
 
 | State       | Meaning                                                              |
 |-------------|----------------------------------------------------------------------|
-| `discovering` | Pages that were never scanned are due; they are scanned at the fast pace. |
-| `crawling`  | Known pages are due and being scanned again, at the slow pace.       |
+| `discovering` | Pages that were never scanned are due.                             |
+| `crawling`  | Known pages are due and being scanned again.                         |
 | `idle`      | Nothing is due. `crawl.next_due_at` says when the next page is due.  |
-| `throttled` | Scanning at a reduced pace after 429s or server errors.              |
+| `throttled` | Scanning at a reduced rate after 429s or server errors.              |
 | `stopped`   | Stopped through the API until `start` or `rescan` is called.         |
 
-The pause between two requests to a site is a random number of seconds
-between two bounds. `settings.discover_interval_min_s` / `…_max_s` apply while
-the site has due pages that were never scanned (`crawl.pages_new` > 0), and
-`settings.interval_min_s` / `…_max_s` otherwise. `crawl.interval_s` is the
-shortest pause at the pace that applies right now, slow-down included.
+`settings.pages_per_minute` is the site's crawl rate: how many of its pages
+are requested per minute, new ones and rescans alike. 10 by default, between
+1 and 600; anything else is a `422`. `crawl.pages_per_minute` is the rate
+that applies right now. It is the same number, or less (and possibly a
+fraction) while the site is `throttled`.
 
 `crawl.files` counts the linked files: URLs that answered 2xx with something
 that is not HTML (PDFs, images, downloads) and have no open error or warning.

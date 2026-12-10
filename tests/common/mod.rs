@@ -38,7 +38,6 @@ impl TestApp {
             api_tokens: vec![TOKEN.to_owned()],
             var_dir: var_dir.path().to_owned(),
             // The crawl tests hit one local server many times in a row.
-            per_ip_max_per_minute: 0,
             request_timeout_s: 5,
             ..Config::default()
         };

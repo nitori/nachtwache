@@ -3,8 +3,8 @@
 A self-hosted crawler that watches websites (mostly TYPO3 and WordPress) for
 problems and serves the results through a JSON API.
 
-It crawls each site from front to end (new pages at one request every 1–5 s),
-re-scans every page about once a day at one request per site every 30–60 s,
+It crawls each site from front to end, re-scans every page about once a day,
+both at the site's own rate (pages per minute, 10 by default),
 and runs each response through a set of
 checkers: HTTP errors, `noindex`, TYPO3 "Oops, an error occurred!", `t3://`
 links, PHP and WordPress error output, broken links, and more.

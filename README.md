@@ -15,7 +15,7 @@ mostly TYPO3 and WordPress, without looking at each one by hand.
   reading `robots.txt` and the sitemaps. A site is one origin (scheme, host
   and port); other origins are not crawled.
 - **Scans every page again about once a day**, without a nightly batch: each
-  page has its own due time, each site its own pace.
+  page has its own due time, each site its own rate.
 - **Checks every response** and turns what it finds into issues, which open
   and resolve by themselves:
   - HTTP errors, failed requests, redirects
@@ -25,8 +25,8 @@ mostly TYPO3 and WordPress, without looking at each one by hand.
   - WordPress: critical errors, database errors
   - PHP error output, empty pages, very large pages
   - text patterns of your own, per site
-- **Is polite.** New pages are fetched every 1–5 seconds, rescans every 30–60
-  seconds per site. Temporary faults (429, 5xx, timeouts) are retried and slow
+- **Is polite.** Each site has its own rate, 10 pages per minute by default.
+  Temporary faults (429, 5xx, timeouts) are retried and slow
   the site down before they become issues.
 - **Lets you silence what is intended** with ignore rules per site.
 

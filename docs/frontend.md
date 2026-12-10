@@ -137,7 +137,7 @@ Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is need
 - Uses `GET` / `POST` / `DELETE /sites/{id}/ignore-rules`.
 
 ### Settings tab (`#/sites/{id}/settings`)
-- Name, `expect_noindex`, `always_scan` paths, the two paces (new pages, rescans), `max_pages`,
+- Name, `expect_noindex`, `always_scan` paths, the crawl rate in pages per minute, `max_pages`,
   exclude patterns, pagination wrappers, ignored query parameters, the parameters that are no
   difference to a canonical URL, error patterns, disabled checks,
   notification emails.

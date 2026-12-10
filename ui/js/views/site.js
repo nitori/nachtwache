@@ -78,7 +78,7 @@ export async function siteView(context, id, tab, pageId) {
         // PDFs and other downloads: checked for being there, not listed.
         crawl.files > 0 && fact('Linked files', crawl.files),
         fact('Queued', crawl.pages_queued),
-        // Never scanned yet. While there are any, the site is crawled fast.
+        // Never scanned yet.
         fact('New', crawl.pages_new),
         fact('Retrying', crawl.pages_retrying),
         fact('Errors', count(site.issues.errors, 'error')),
@@ -86,7 +86,7 @@ export async function siteView(context, id, tab, pageId) {
         fact('Fetching', crawl.current_page ? clip(h('code', null, crawl.current_page)) : '–'),
         fact('Last scan', time(crawl.last_scan_at)),
         fact('Next due', time(crawl.next_due_at)),
-        fact('Pause between requests', `${crawl.interval_s} s`),
+        fact('Pages per minute', rate(site)),
         crawl.throttled_until && fact('Backing off until', time(crawl.throttled_until)),
       ),
     );
@@ -146,6 +146,15 @@ export async function siteView(context, id, tab, pageId) {
     ),
     content,
   );
+}
+
+/** The rate the site is crawled at, and the one it is set to if it is slowed down. */
+function rate(site) {
+  const now = site.crawl.pages_per_minute;
+  const set = site.settings.pages_per_minute;
+  // Slowed down, the rate can drop below one page a minute.
+  const shown = Number(now.toFixed(now < 10 ? 1 : 0));
+  return now < set ? `${shown} (slowed down from ${set})` : `${shown}`;
 }
 
 function fact(label, value) {

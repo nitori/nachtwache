@@ -30,11 +30,6 @@ var_dir = "var"
 # Requests in flight at the same time, across all sites.
 # max_concurrent_requests = 16
 
-# Ceiling on the requests per minute to one IP address, across all sites.
-# The pace is set per site; this only bounds the sum when many sites on one
-# server are crawled at the same time. Requests over it wait. 0 = no ceiling.
-# per_ip_max_per_minute = 120
-
 # A request that takes longer than this many seconds counts as failed.
 # request_timeout_s = 30
 

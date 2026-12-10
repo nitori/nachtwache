@@ -10,6 +10,7 @@ use super::error::{ApiError, ApiResult};
 use super::extract::{ApiJson, ApiPath, OptionalJson};
 use super::pagination::{ListQuery, Paginated};
 use crate::app::AppState;
+use crate::crawl::throttle;
 use crate::db;
 use crate::db::sites::{SiteFilter, SiteOverviewRow, SiteSort, SiteValues};
 use crate::origin::Origin;
@@ -53,8 +54,7 @@ struct CrawlInfo {
     /// for being reachable but are not listed as pages.
     files: i64,
     pages_queued: i64,
-    /// Queued pages that were never scanned. While there are any, the site
-    /// is crawled at its fast pace.
+    /// Queued pages that were never scanned.
     pages_new: i64,
     pages_retrying: i64,
     /// Path of the page being fetched right now. Set by the crawler.
@@ -62,8 +62,9 @@ struct CrawlInfo {
     last_scan_at: Option<ApiTime>,
     /// When the next page becomes due. Only set while the site is idle.
     next_due_at: Option<ApiTime>,
-    /// Shortest pause between two requests at the current pace.
-    interval_s: i64,
+    /// The pages per minute the site is crawled at right now: the rate from
+    /// its settings, or less while it is slowed down.
+    pages_per_minute: f64,
     throttled_until: Option<ApiTime>,
 }
 
@@ -83,7 +84,8 @@ impl SiteResponse {
     ) -> Self {
         let site = &row.site;
         let settings = site.settings();
-        let (interval_min_s, _) = settings.interval_bounds(row.pages_new > 0);
+        let pages_per_minute =
+            throttle::effective_rate(settings.pages_per_minute, site.throttle_factor);
         Self {
             id: site.id,
             origin: site.origin.clone(),
@@ -101,7 +103,7 @@ impl SiteResponse {
                 current_page,
                 last_scan_at: ApiTime::opt(row.last_scan_at),
                 next_due_at: ApiTime::opt(row.next_due_at.filter(|_| row.state == SiteState::Idle)),
-                interval_s: interval_min_s * site.throttle_factor,
+                pages_per_minute,
                 throttled_until: ApiTime::opt(site.backoff_until.filter(|until| *until > now)),
             },
             issues: IssueCounts {
@@ -141,10 +143,7 @@ struct UpdateSite {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SettingsPatch {
-    interval_min_s: Option<i64>,
-    interval_max_s: Option<i64>,
-    discover_interval_min_s: Option<i64>,
-    discover_interval_max_s: Option<i64>,
+    pages_per_minute: Option<i64>,
     max_pages: Option<i64>,
     exclude_patterns: Option<Vec<String>>,
     ignore_query_params: Option<Vec<String>>,
@@ -162,16 +161,7 @@ impl SettingsPatch {
                 *target = value;
             }
         }
-        set(&mut settings.interval_min_s, self.interval_min_s);
-        set(&mut settings.interval_max_s, self.interval_max_s);
-        set(
-            &mut settings.discover_interval_min_s,
-            self.discover_interval_min_s,
-        );
-        set(
-            &mut settings.discover_interval_max_s,
-            self.discover_interval_max_s,
-        );
+        set(&mut settings.pages_per_minute, self.pages_per_minute);
         set(&mut settings.max_pages, self.max_pages);
         set(&mut settings.exclude_patterns, self.exclude_patterns);
         set(&mut settings.ignore_query_params, self.ignore_query_params);

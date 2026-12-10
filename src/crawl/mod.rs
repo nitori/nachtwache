@@ -57,8 +57,7 @@ impl Tally {
     }
 
     /// The line for the log, or `None` if nothing happened. Starts over.
-    /// `held_back`: requests that waited for the ceiling per IP address.
-    fn summary(&mut self, minutes: u64, held_back: u64) -> Option<String> {
+    fn summary(&mut self, minutes: u64) -> Option<String> {
         let tally = std::mem::take(self);
         if tally.scanned == 0 && tally.retries == 0 {
             return None;
@@ -79,13 +78,6 @@ impl Tally {
                 ", {} request{} failed and will be retried",
                 tally.retries,
                 plural(tally.retries)
-            ));
-        }
-        if held_back > 0 {
-            line.push_str(&format!(
-                ", {} request{} waited for the limit per IP address",
-                held_back,
-                plural(held_back)
             ));
         }
         Some(line)
@@ -218,11 +210,7 @@ impl Crawler {
                 () = self.handle.shared.changed.notified() => {}
                 () = tokio::time::sleep(RECONCILE_EVERY) => {}
                 _ = summary.tick() => {
-                    let held_back = self.ctx.fetcher.take_held_back();
-                    let line = self
-                        .handle
-                        .tally()
-                        .summary(SUMMARY_EVERY.as_secs() / 60, held_back);
+                    let line = self.handle.tally().summary(SUMMARY_EVERY.as_secs() / 60);
                     if let Some(line) = line {
                         tracing::info!("{line}");
                     }
@@ -282,7 +270,7 @@ mod tests {
 
     #[test]
     fn a_quiet_period_has_no_summary() {
-        assert_eq!(Tally::default().summary(5, 0), None);
+        assert_eq!(Tally::default().summary(5), None);
     }
 
     #[test]
@@ -292,19 +280,18 @@ mod tests {
         tally.record(1, &ScanOutcome::Finished);
         tally.record(2, &ScanOutcome::Finished);
         assert_eq!(
-            tally.summary(5, 0).as_deref(),
+            tally.summary(5).as_deref(),
             Some("crawled 3 pages on 2 sites in the last 5 minutes")
         );
         // Counting starts over with every summary.
-        assert_eq!(tally.summary(5, 0), None);
+        assert_eq!(tally.summary(5), None);
 
         tally.record(7, &ScanOutcome::Retry { at: 0 });
         assert_eq!(
-            tally.summary(1, 2).as_deref(),
+            tally.summary(1).as_deref(),
             Some(
                 "crawled 0 pages on 1 site in the last 1 minute, \
-                 1 request failed and will be retried, \
-                 2 requests waited for the limit per IP address"
+                 1 request failed and will be retried"
             )
         );
     }

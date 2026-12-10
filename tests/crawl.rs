@@ -508,7 +508,7 @@ async fn after_three_retries_the_error_is_the_result() {
     // Three faults in a row slowed the site down.
     let site = crawl.site().await;
     assert_eq!(site["state"], "throttled");
-    assert_eq!(site["crawl"]["interval_s"], 0, "0 s doubled is still 0 s");
+    assert_eq!(site["crawl"]["pages_per_minute"], 300.0);
 }
 
 #[tokio::test]

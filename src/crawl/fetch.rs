@@ -1,7 +1,6 @@
 //! Fetching one URL: a single request without following redirects, with a
-//! size limit on the body and the pacing limits that apply across all sites.
+//! size limit on the body and a cap on the requests in flight across all sites.
 
-use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -12,7 +11,6 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use url::Url;
 
-use super::throttle::IpCeiling;
 use crate::config::Config;
 
 /// The response to one request.
@@ -70,7 +68,6 @@ impl FetchError {
 pub struct Fetcher {
     client: reqwest::Client,
     max_body_bytes: usize,
-    ip_ceiling: Option<IpCeiling>,
     permits: Semaphore,
 }
 
@@ -86,33 +83,13 @@ impl Fetcher {
         Ok(Self {
             client,
             max_body_bytes: config.max_body_bytes,
-            ip_ceiling: IpCeiling::new(config.per_ip_max_per_minute),
             permits: Semaphore::new(config.max_concurrent_requests),
         })
     }
 
-    /// Requests that had to wait for the ceiling per IP address since the
-    /// last call.
-    pub fn take_held_back(&self) -> u64 {
-        self.ip_ceiling
-            .as_ref()
-            .map_or(0, IpCeiling::take_held_back)
-    }
-
-    /// Looks the host up and waits until a request to its address fits under
-    /// the ceiling per IP address.
-    async fn admit(&self, url: &Url) -> Result<(), FetchError> {
-        let ip = resolve(url).await?;
-        if let Some(ceiling) = &self.ip_ceiling {
-            ceiling.wait(ip).await;
-        }
-        Ok(())
-    }
-
-    /// Requests `url` once. Waits for the ceiling per IP address and for a
-    /// free request slot first.
+    /// Requests `url` once. Waits for a free request slot first.
     pub async fn fetch(&self, url: &Url) -> Result<Fetched, FetchError> {
-        self.admit(url).await?;
+        resolve(url).await?;
         let _permit = self
             .permits
             .acquire()
@@ -154,10 +131,10 @@ impl Fetcher {
     }
 
     /// Requests a file the crawler reads itself (`robots.txt`, a sitemap),
-    /// with the same pacing as [`Fetcher::fetch`]. The body of a 2xx answer is
+    /// one request like [`Fetcher::fetch`]. The body of a 2xx answer is
     /// read whatever its type, up to `max_bytes`.
     pub async fn fetch_file(&self, url: &Url, max_bytes: usize) -> Result<FetchedFile, FetchError> {
-        self.admit(url).await?;
+        resolve(url).await?;
         let _permit = self
             .permits
             .acquire()
@@ -214,10 +191,9 @@ async fn read_limited(
     Ok((bytes, cut_off))
 }
 
-/// Looks the host up before the request: for the address the ceiling per IP
-/// is counted on, and so that a name that does not resolve is told apart from
-/// a server that does not answer.
-async fn resolve(url: &Url) -> Result<IpAddr, FetchError> {
+/// Looks the host up before the request, so that a name that does not resolve
+/// is told apart from a server that does not answer.
+async fn resolve(url: &Url) -> Result<(), FetchError> {
     let host = url.host_str().ok_or(FetchError::Other)?;
     let port = url.port_or_known_default().ok_or(FetchError::Other)?;
     // `lookup_host` wants IPv6 literals without the brackets a URL carries.
@@ -225,7 +201,7 @@ async fn resolve(url: &Url) -> Result<IpAddr, FetchError> {
     let mut addresses = tokio::net::lookup_host((host, port))
         .await
         .map_err(|_| FetchError::Dns)?;
-    addresses.next().map(|a| a.ip()).ok_or(FetchError::Dns)
+    addresses.next().map(|_| ()).ok_or(FetchError::Dns)
 }
 
 fn classify(err: reqwest::Error) -> FetchError {
