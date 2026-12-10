@@ -56,7 +56,8 @@ pub struct Config {
     /// the bytes on the wire. A number of bytes, or a text like `5M`.
     #[serde(deserialize_with = "crate::size::deserialize")]
     pub max_body_bytes: usize,
-    /// Hours until a scanned page is due again.
+    /// Hours from the start of one crawl of a site to the start of the next.
+    /// A crawl that takes longer is followed by the next one directly.
     pub rescan_after_h: i64,
 }
 

@@ -49,7 +49,7 @@ impl Crawl {
         let ctx = ScanContext {
             db: app.state.db.clone(),
             fetcher: Arc::new(Fetcher::new(&app.state.config).expect("fetcher")),
-            rescan_after_s: 86_400,
+            crawl_every_s: 86_400,
         };
         Self {
             site_id: site["id"].as_i64().unwrap(),
@@ -59,7 +59,8 @@ impl Crawl {
         }
     }
 
-    /// Scans until nothing is due. Returns the scanned paths in order.
+    /// Scans until nothing is due: a whole crawl, if one is due. Returns the
+    /// scanned paths in order.
     pub async fn run(&self) -> Vec<String> {
         let mut scanned = Vec::new();
         while let Some((page, _)) = self.scan_one().await {
@@ -76,16 +77,25 @@ impl Crawl {
             .map(|(page, outcome)| (page.path, outcome))
     }
 
-    /// Makes every page due again, as if a day had passed. Retry counters stay.
+    /// Lets a day pass: the next crawl is due if the last one has ended, and
+    /// the pages that wait for a retry are due. Retry counters stay.
     pub async fn next_day(&self) {
-        sqlx::query("UPDATE pages SET next_scan_at = unixepoch() WHERE site_id = ?")
+        sqlx::query("UPDATE sites SET crawl_started_at = crawl_started_at - 86400 WHERE id = ?")
             .bind(self.site_id)
             .execute(&self.app.state.db)
             .await
             .unwrap();
+        sqlx::query(
+            "UPDATE pages SET next_scan_at = unixepoch()
+              WHERE site_id = ? AND next_scan_at IS NOT NULL",
+        )
+        .bind(self.site_id)
+        .execute(&self.app.state.db)
+        .await
+        .unwrap();
     }
 
-    /// Lets a day pass and scans everything again.
+    /// Lets a day pass and crawls the site again.
     pub async fn rerun(&self) -> Vec<String> {
         self.next_day().await;
         self.run().await

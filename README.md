@@ -14,8 +14,9 @@ mostly TYPO3 and WordPress, without looking at each one by hand.
 - **Crawls each site completely**, following links from the start page and
   reading `robots.txt` and the sitemaps. A site is one origin (scheme, host
   and port); other origins are not crawled.
-- **Scans every page again about once a day**, without a nightly batch: each
-  page has its own due time, each site its own rate.
+- **Crawls it again about once a day**, without a nightly batch: each site
+  has its own rhythm and its own rate. Pages a crawl no longer reaches are
+  dropped, and each site says how long its last crawl took.
 - **Checks every response** and turns what it finds into issues, which open
   and resolve by themselves:
   - HTTP errors, failed requests, redirects

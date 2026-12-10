@@ -4,8 +4,8 @@ Status: draft, nothing implemented yet. The endpoint reference is in [api.md](ap
 
 ## 1. What it is
 
-nachtwache crawls websites from front to end, re-scans every page about once a
-day, runs each response through a set of checkers, and exposes the results
+nachtwache crawls websites from front to end, again and again (a full crawl
+about once a day), runs each response through a set of checkers, and exposes the results
 (pages, issues, states) through a JSON API for an existing dashboard.
 
 | Topic      | Decision                                                              |
@@ -30,8 +30,8 @@ a missing scheme means `https://`. Only URLs of that origin are crawled.
 Per-site settings:
 - `expect_noindex`: for development and staging sites. `noindex` pages are then
   normal, and a page that is *indexable* is reported instead.
-- `always_scan`: paths that are scanned every day no matter what. Contains `/`
-  on creation.
+- `always_scan`: the paths every crawl starts from. They are never scrapped.
+  Contains `/` on creation.
 - `exclude_patterns`, `ignore_query_params`, `max_pages`: keep the crawl out of
   endless URL spaces (calendars, search, faceted filters).
 - `pagination_selectors`: CSS selectors of pagination wrappers, so that only
@@ -53,9 +53,10 @@ Fragments are dropped. A page remembers **where it was found**:
 | `redirect`    | `source_page_id` redirected to it.                   |
 | `sitemap`     | Listed in a sitemap (and not found another way first). |
 
-The source is set once, by whoever finds the page first. A later sighting on
-another page does not change it. Only the source page itself can change the
-kind between `link` and `pagination`, when its link moves.
+The source is set by whoever reaches the page first in a crawl. A later
+sighting on another page in the same crawl does not change it. The next crawl
+sets it again, usually to the same page; it changes when that page no longer
+links here and another one does.
 
 ### Issue
 Something a checker found on a page (or on the site as a whole). An issue has a
@@ -74,12 +75,13 @@ are tags without being problems. The dashboard filters and groups pages by tag.
 
 ### Discovery
 1. A new site starts with its `always_scan` pages (just `/`).
-2. Once a day the site's `robots.txt` is read for `Sitemap:` lines, and
+2. At the start of every crawl the site's `robots.txt` is read for `Sitemap:` lines, and
    `/sitemap.xml` is tried as a fallback. Sitemap indexes and `.xml.gz` are
    followed. Listed URLs of the site's origin are added as pages. The sitemap
    only helps find pages faster; the crawl works without one.
-   - This happens right before the first page scan of the day, and at once
-     after a site `rescan`.
+   - This happens right before the first page scan of the crawl, so a
+     page that is listed has the sitemap as its source, also if pages link
+     to it.
    - Only sitemaps on the site's own origin are read, at most 50 files.
    - The site's URL rules (`exclude_patterns`, `ignore_query_params`,
      `max_pages`) apply to the listed URLs as they do to links.
@@ -91,13 +93,12 @@ are tags without being problems. The dashboard filters and groups pages by tag.
      pages. A sitemap that no index names is read in full.
    - The sample is picked by a hash of the week and each path. It looks
      random, but for a week the same sitemap gives the same sample, so the
-     daily readings don't drop and add pages; a sitemap that changes a little
+     crawls of a week don't drop and add pages; a sitemap that changes a little
      changes the sample a little. Each week picks other records, so over time
      more of them are looked at. The price: last week's sampled pages are
      scrapped with their issues, unless something links to them.
    - Records that are not sampled are still crawled when a page links to them.
-   - Every listed page gets `in_sitemap`, however it was found. A page that
-     the sitemap named first has the sitemap as its source.
+   - Every listed page gets `in_sitemap`, however it was found.
    - Sitemaps are read with a simple pattern for `<loc>` instead of an XML
      parser. The format is rigid, and this forgives small mistakes in a file.
 3. Every scanned HTML page is searched for `<a href>` links. Same-origin
@@ -129,38 +130,71 @@ along. The first pages are enough to see that the list works.
   entries that are checked.
 - Two separate paginations on one page share the limit of 2.
 
-For a site that was crawled before the selectors were set, the later pages of
-a list lose their source as pages are scanned again, and are scrapped with
-what was only found through them.
+For a site that was crawled before the selectors were set, the next crawl no
+longer reaches the later pages of a list, and they are scrapped at its end
+with what was only found through them.
+
+### Full crawls
+A site is crawled in full crawls, one after the other. The list of pages is
+not the plan of a crawl but its result: a crawl finds the site's pages anew
+and compares what it finds with what is known.
+
+1. A crawl begins with the `always_scan` pages and what the sitemaps list.
+   Only those are due. Every other known page waits until the crawl reaches
+   it.
+2. Every scanned page leads to more: its links, or the target of its
+   redirect. Each is compared at once with what is known:
+   - a path that is new becomes a page, due at once;
+   - a known page that this crawl has not reached yet is reached now: it is
+     due, and the page that led to it becomes its source;
+   - a page that this crawl has reached already is left alone.
+3. The crawl ends when every page it reached has a final answer, however
+   long that takes. A page that waits for a retry (below) keeps it open.
+4. At its end, the pages it did not reach are scrapped, and the time it took
+   is stored on the site with the number of pages it left
+   (`last_crawl_s`, `last_crawl_pages`).
+5. The next crawl begins `rescan_after_h` (24) hours after this one began, or
+   at once if this one took longer. A site `rescan` begins one right away,
+   also in the middle of a running crawl.
+
+A page keeps its record from crawl to crawl as long as it is reached: its id,
+its issues with their first-seen times, its history of having had issues. So
+"new" keeps meaning new.
 
 ### Scrapping pages
 The page list should only hold URLs that are still reachable through the site.
 
-- When a page is scanned **successfully** (2xx, HTML parsed), every page whose
-  source is this page and whose link is no longer on it is scrapped.
-- A page with source kind `sitemap` is scrapped when it disappears from the
-  sitemap, or is a record that is no longer in the sample. That needs a complete reading: if `robots.txt` or one of the
-  sitemap files could not be fetched (5xx, timeout), nothing is taken away
-  that day.
-- Scrapping a page also scraps the pages that were found through it (their
-  source is gone), down the whole subtree. `seed` pages are never scrapped.
-- A scrapped page may still be linked from somewhere else. It is then added
-  again when that other page is next scanned, which can take up to a day.
-- A failed scan of the source (5xx, timeout, temporary page) scraps nothing.
-  A source that returns 404/410 on two scans in a row has its subtree scrapped.
+- Scrapping happens at the end of a crawl and not before: a page that one
+  page no longer links to may still be reached through another one later in
+  the same crawl.
+- A page that could not say what it links to keeps what it led to before:
+  after a failed scan (5xx, timeout, temporary page, a 3xx without a usable
+  target), the pages that were found through it are taken into the crawl
+  and scanned. The same goes for the pages that were only known from a
+  sitemap, if `robots.txt` or a sitemap file could not be fetched.
+- A page that returns 404/410 keeps them once. On the second crawl in a row
+  they are no longer taken along and go, unless something else reaches them.
+- Scrapping a page also scraps the pages whose source it is, which are the
+  ones that were not reached either. `always_scan` pages are never scrapped.
+- A page is scanned outside of a crawl when the API asks for it (page
+  `rescan`). What it leads to is compared in the same way; what it led to
+  before in the same crawl and no longer does is scrapped at once.
+- A site's `max_pages` counts the pages a crawl has reached. What is found
+  beyond it is not taken in.
 
 Scrapped pages and their issues are deleted, not archived.
 
 ### Scheduling
-There is no daily batch. Every page has a `next_scan_at`, and each site has its
-own worker that repeats:
+There is no daily batch and no schedule per page. Each site has its own worker
+that repeats:
 
 1. Wait until the site's rate allows the next request, see "Rate" below.
-2. Take the page that is due (`next_scan_at <= now`) with the highest priority.
-3. Fetch it, check it, store the result, set `next_scan_at = now + 24 h`.
-4. If nothing is due, the site is `idle` until the next page becomes due.
-
-A new page is due immediately, so a new site is crawled in one go.
+2. Begin the next crawl if it is due, and read the sitemaps.
+3. Take the page that is due (`next_scan_at <= now`) with the highest priority.
+4. Fetch it, check it, store the result. The page then waits for nothing
+   (`next_scan_at` is `NULL`) until a crawl reaches it again.
+5. If nothing is due: end the crawl if nothing waits for a retry either. The
+   site is `idle` until the next crawl begins.
 
 **Rate.** A site has one setting for its pace: `pages_per_minute`, 10 by
 default, between 1 and 600. It is the only pacing there is: new pages and
@@ -174,10 +208,12 @@ rescans are requested at the same rate.
   don't arrive like clockwork. Over a minute it evens out.
 - A changed rate applies at once, also to the request that is waiting.
 
-At 10 pages per minute a site of 1 600 pages is worked through in under
-three hours, and a site gets up to 14 400 scans a day.
+At 10 pages per minute a crawl of a site of 1 600 pages takes under three
+hours. A site with more than 14 400 pages does not finish within a day at that
+rate; its crawls then follow each other without a pause.
 
-**Priority** when more pages are due than fit (large sites):
+**Priority** among the pages that are due. A crawl scans all of them; the
+order decides how soon a problem is seen:
 
 0. a page whose rescan was asked for through the API
 1. `always_scan` pages
@@ -186,15 +222,11 @@ three hours, and a site gets up to 14 400 scans a day.
 4. pages that had issues in the past
 5. everything else, longest-waiting first
 
-A site with more pages than its rate scans in a day simply rotates through
-group 5 over several days.
-
 After a restart a worker waits out the gap since the site's last request, so
 restarts never cause a burst.
 
-A page that became known but is not due is found again without polling: the API
-wakes the crawler whenever sites or pages change (create, delete, start, stop,
-rescan), so changes take effect at once. Stopping a site aborts its request in
+The API wakes the crawler whenever sites or pages change (create, delete,
+start, stop, rescan), so changes take effect at once. Stopping a site aborts its request in
 flight.
 
 **Across sites**: all site workers run at the same time. Pacing is per site
@@ -216,7 +248,8 @@ uses and is not a pacing tool.
 | 4xx other than 408/429                           | final result, issue opened             | —                             |
 
 - After the last retry fails, the fault becomes a normal issue (`http_5xx`,
-  `fetch_failed`) and the page goes back to the daily rhythm.
+  `fetch_failed`) and the scan counts as done. Until then the crawl stays
+  open: the retries of one page can add up to 2.5 hours to its duration.
 - The rate is halved down to a sixteenth, and never below one request in
   10 min. It doubles again after 10 clean responses. While it is below the
   site's setting the state is `throttled`.
@@ -231,9 +264,8 @@ Site:
 
 | State       | Meaning                                                        |
 |-------------|----------------------------------------------------------------|
-| `discovering` | Pages that were never scanned are due.                       |
-| `crawling`  | Known pages are due and being scanned again.                   |
-| `idle`      | Nothing is due. `next_due_at` says when work resumes.          |
+| `crawling`  | A crawl is running, or pages wait for a scan that was asked for. |
+| `idle`      | The last crawl has ended. `next_crawl_at` says when the next begins. |
 | `throttled` | Crawling at a reduced rate after 429s or server errors.        |
 | `stopped`   | Stopped through the API. Stays stopped until started again.    |
 
@@ -241,10 +273,10 @@ Page:
 
 | State      | Meaning                                            |
 |------------|----------------------------------------------------|
-| `queued`   | Due for a scan (new, or its 24 h are over).        |
+| `queued`   | Due for a scan: the running crawl has reached it.  |
 | `fetching` | Request in flight.                                 |
 | `retrying` | Hit a temporary fault, waiting for the next attempt. |
-| `done`     | Scanned, not due yet.                              |
+| `done`     | Scanned. Also a known page the running crawl has not reached yet. |
 
 ## 4. Checkers
 
@@ -444,7 +476,12 @@ CREATE TABLE sites (
     fault_streak        INTEGER NOT NULL DEFAULT 0,
     clean_streak        INTEGER NOT NULL DEFAULT 0,
     last_request_at     INTEGER,
-    sitemap_checked_at  INTEGER,
+    sitemap_checked_at  INTEGER,                    -- NULL = not read in this crawl yet
+    crawl_seq           INTEGER NOT NULL DEFAULT 0, -- number of the current (or last) crawl
+    crawl_started_at    INTEGER,
+    crawl_finished_at   INTEGER,                    -- NULL while the crawl runs
+    last_crawl_s        INTEGER,                    -- how long the last finished crawl took
+    last_crawl_pages    INTEGER,                    -- how many pages and files it left
 
     created_at          INTEGER NOT NULL,
     updated_at          INTEGER NOT NULL
@@ -464,7 +501,8 @@ CREATE TABLE pages (
     discovered_at   INTEGER NOT NULL,
 
     -- scheduling
-    next_scan_at    INTEGER NOT NULL,               -- due when <= now
+    next_scan_at    INTEGER,                        -- due when <= now; NULL = waits for nothing
+    crawl_seq       INTEGER NOT NULL DEFAULT 0,     -- the crawl that reached the page last
     attempt         INTEGER NOT NULL DEFAULT 0,     -- > 0 while retrying
     last_scanned_at INTEGER,
     scan_count      INTEGER NOT NULL DEFAULT 0,
@@ -486,7 +524,7 @@ CREATE TABLE pages (
 
     UNIQUE (site_id, path)
 );
-CREATE INDEX pages_due    ON pages (site_id, next_scan_at);
+CREATE INDEX pages_due    ON pages (site_id, next_scan_at) WHERE next_scan_at IS NOT NULL;
 CREATE INDEX pages_source ON pages (source_page_id);
 
 CREATE TABLE issues (
@@ -525,12 +563,13 @@ CREATE INDEX issues_kind ON issues (site_id, kind) WHERE resolved_at IS NULL;
 ```
 
 Notes:
-- **Scrapping is a delete.** `source_page_id … ON DELETE CASCADE` removes the
-  whole subtree, and the issues of those pages with it. The `broken_link`
+- **Scrapping is a delete** of the pages whose `crawl_seq` is behind the
+  site's when a crawl ends. Their issues go with them, and
+  `source_page_id … ON DELETE CASCADE` takes what hangs on them. The `broken_link`
   issue on a source page goes away when its target page is deleted
   (`related_page_id`).
-- **Sources form a tree.** A page's source always existed before the page, so
-  there are no cycles. When a path is added to `always_scan`, its page becomes
+- **Sources form a tree.** A page's source was reached before the page in the
+  same crawl, so there are no cycles. When a path is added to `always_scan`, its page becomes
   a `seed` with no source, which takes it out of any subtree.
 - **Tags** need no table: they are the distinct `kind`s of a page's open,
   non-ignored issues.
@@ -538,12 +577,13 @@ Notes:
   site whenever an ignore rule is created or deleted. `open_errors` and
   `open_warnings` don't count ignored issues.
 - **States** are computed: site `stopped` → `stopped`; `throttle_factor > 1` or
-  `backoff_until` in the future → `throttled`; a due page that was never scanned → `discovering`; any due page → `crawling`;
+  `backoff_until` in the future → `throttled`; `crawl_finished_at` is `NULL` or any page is due → `crawling`;
   otherwise `idle`. Page `attempt > 0` → `retrying`; `next_scan_at <= now` →
   `queued`; otherwise `done`. `fetching` comes from the worker's memory.
 - **Resolved issues** are kept for 90 days (configurable) and then pruned.
   `pages.had_issues` survives the pruning and feeds the scan priority.
-- There is no scan history table. A page stores its last result only.
+- There is no scan history table and no table of crawls. A page stores its
+  last result only, a site the duration of its last crawl.
 
 ## 6. Configuration
 
@@ -577,7 +617,7 @@ max_concurrent_requests = 16    # across all sites
 request_timeout_s = 30
 max_body_bytes = "5M"           # of the decompressed HTML; the rest is cut off
                                 # (`page_too_large`). Bytes, or K/M/G in steps of 1024
-rescan_after_h = 24
+rescan_after_h = 24             # from the start of one crawl of a site to the start of the next
 ```
 
 Planned, added as the features that need them are built:
@@ -636,14 +676,15 @@ nachtwache/
 │   │
 │   ├── crawl/
 │   │   ├── mod.rs              # Crawler: one worker per site, reacts to create/delete/start/stop;
+│   │   │                       # beginning and ending a crawl;
 │   │   │                       # CrawlerHandle: how the API wakes it and sees what it fetches
 │   │   ├── worker.rs           # the per-site loop: wait for the rate, scan the next due page
 │   │   ├── scan.rs             # one page: fetch, final answer or temporary fault, store
 │   │   ├── throttle.rs         # site rate and slow-down, retry delays
 │   │   ├── fetch.rs            # reqwest wrapper (no auto-redirect, body limit, request slots)
 │   │   ├── links.rs            # link extraction and URL normalization
-│   │   ├── scrap.rs            # removing pages whose source link is gone
-│   │   ├── sitemap.rs          # sitemap, sitemap index, gzip; the daily reading
+│   │   ├── scrap.rs            # taking in what a crawl finds: new pages, reached pages
+│   │   ├── sitemap.rs          # sitemap, sitemap index, gzip; the reading at the start of a crawl
 │   │   └── robots.rs           # Sitemap: lines, Disallow: /
 │   │
 │   ├── checks/
@@ -701,8 +742,8 @@ Dependencies: `tokio`, `axum`, `tower-http`, `reqwest` (rustls), `sqlx`
 
 - **One source per page.** A broken page shows up as `broken_link` on one
   source page only. If three pages link to it and the first one is fixed, the
-  broken page is scrapped, found again through the second page within a day,
-  and reported there. Storing every link (a `links` table) would report all
+  next crawl finds the broken page through the second page and reports it
+  there. Storing every link (a `links` table) would report all
   three at once and scrap pages exactly when the last link is gone, at the
   cost of a much larger table. The plan follows the single-source design.
 - **Site list from Uptime Kuma.** Uptime itself is covered by a separate

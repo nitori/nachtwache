@@ -107,14 +107,15 @@ async fn a_new_site_is_due_for_crawling() {
         .post("/api/v1/sites", json!({ "url": "example.org" }))
         .await;
 
-    // Its one page was never scanned.
-    assert_eq!(site["state"], "discovering");
+    // Its one page was never scanned; the first crawl is about to begin.
+    assert_eq!(site["state"], "crawling");
     assert_eq!(site["crawl"]["pages_new"], 1);
     assert_eq!(site["crawl"]["pages_per_minute"], 10.0);
     assert_eq!(site["crawl"]["pages_total"], 1);
     assert_eq!(site["crawl"]["pages_queued"], 1);
     assert_eq!(site["crawl"]["pages_retrying"], 0);
-    assert!(site["crawl"]["next_due_at"].is_null());
+    assert!(site["crawl"]["started_at"].is_null());
+    assert!(site["crawl"]["last_duration_s"].is_null());
     assert!(site["crawl"]["last_scan_at"].is_null());
     assert_eq!(
         site["issues"],
@@ -348,11 +349,20 @@ async fn state_of(app: &TestApp, id: i64) -> Value {
     site
 }
 
-/// Pretends every page of the site was just scanned and is due in a day.
+/// Pretends the first crawl of the site has just ended, after a minute.
 async fn finish_all_pages(app: &TestApp, id: i64) {
     sqlx::query(
-        "UPDATE pages SET last_scanned_at = unixepoch(), next_scan_at = unixepoch() + 86400
+        "UPDATE pages SET last_scanned_at = unixepoch(), next_scan_at = NULL, crawl_seq = 1
          WHERE site_id = ?",
+    )
+    .bind(id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE sites SET crawl_seq = 1, crawl_started_at = unixepoch() - 60,
+                          crawl_finished_at = unixepoch(), last_crawl_s = 60, last_crawl_pages = 1
+         WHERE id = ?",
     )
     .bind(id)
     .execute(&app.state.db)
@@ -369,8 +379,21 @@ async fn a_site_with_nothing_due_is_idle() {
     let site = state_of(&app, id).await;
     assert_eq!(site["state"], "idle");
     assert_eq!(site["crawl"]["pages_queued"], 0);
-    assert!(site["crawl"]["next_due_at"].is_string());
     assert!(site["crawl"]["last_scan_at"].is_string());
+    // How long the crawl took, and when the next one begins: a day after
+    // this one began.
+    assert_eq!(site["crawl"]["last_duration_s"], 60);
+    assert_eq!(site["crawl"]["last_pages"], 1);
+    assert!(site["crawl"]["finished_at"].is_string());
+    let at = |field: &str| {
+        site["crawl"][field]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_second()
+    };
+    assert_eq!(at("next_crawl_at"), at("started_at") + 86_400);
 }
 
 #[tokio::test]
@@ -388,7 +411,7 @@ async fn stop_and_start() {
 
     let (status, site) = app.post_empty(&format!("{base}/start")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(site["state"], "discovering");
+    assert_eq!(site["state"], "crawling");
 
     for action in ["start", "stop", "rescan"] {
         let (status, _) = app
@@ -435,6 +458,10 @@ async fn rescan_makes_everything_due_and_resets_throttling() {
     assert_eq!(site["crawl"]["pages_new"], 0);
     assert_eq!(site["crawl"]["pages_per_minute"], 10.0);
     assert!(site["crawl"]["throttled_until"].is_null());
+    // A new crawl runs; the last one keeps its numbers until this one ends.
+    assert!(site["crawl"]["finished_at"].is_null());
+    assert!(site["crawl"]["next_crawl_at"].is_null());
+    assert_eq!(site["crawl"]["last_duration_s"], 60);
     // The page is kept, with its history.
     assert!(site["crawl"]["last_scan_at"].is_string());
 }

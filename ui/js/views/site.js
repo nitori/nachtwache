@@ -1,7 +1,7 @@
 // One site: its state and controls on top, its tabs below.
 
 import { api } from '../api.js';
-import { badge, button, clip, fill, h, run, time } from '../util.js';
+import { badge, button, clip, duration, fill, h, run, time } from '../util.js';
 import { ignoreRulesTab } from './ignore-rules.js';
 import { issuesTab, issueSummary } from './issues.js';
 import { pageDetail } from './page.js';
@@ -67,7 +67,7 @@ export async function siteView(context, id, tab, pageId) {
           site.state === 'stopped'
             ? button('Start', () => control('start', undefined, 'Started.'), 'primary')
             : button('Stop', () => control('stop', undefined, 'Stopped.')),
-          button('Rescan', () => control('rescan', undefined, 'Every page is due now.')),
+          button('Rescan', () => control('rescan', undefined, 'A new crawl has begun.')),
           button('Forget all pages…', forget, 'danger'),
         ),
       ),
@@ -85,7 +85,11 @@ export async function siteView(context, id, tab, pageId) {
         fact('Warnings', count(site.issues.warnings, 'warning')),
         fact('Fetching', crawl.current_page ? clip(h('code', null, crawl.current_page)) : '–'),
         fact('Last scan', time(crawl.last_scan_at)),
-        fact('Next due', time(crawl.next_due_at)),
+        // One full crawl after the other: the running one, the last one, the next one.
+        crawl.started_at && !crawl.finished_at && fact('Crawl running since', time(crawl.started_at)),
+        fact('Last crawl took', lastCrawl(crawl)),
+        crawl.finished_at && fact('Last crawl ended', time(crawl.finished_at)),
+        crawl.next_crawl_at && fact('Next crawl', time(crawl.next_crawl_at)),
         fact('Pages per minute', rate(site)),
         crawl.throttled_until && fact('Backing off until', time(crawl.throttled_until)),
       ),
@@ -116,7 +120,7 @@ export async function siteView(context, id, tab, pageId) {
   let ticks = 0;
   const timer = setInterval(() => {
     ticks += 1;
-    const busy = ['discovering', 'crawling', 'throttled'].includes(site.state);
+    const busy = ['crawling', 'throttled'].includes(site.state);
     if (document.hidden || !(busy || ticks % IDLE_EVERY === 0)) return;
     refresh().catch(() => {});
   }, REFRESH_MS);
@@ -155,6 +159,12 @@ function rate(site) {
   // Slowed down, the rate can drop below one page a minute.
   const shown = Number(now.toFixed(now < 10 ? 1 : 0));
   return now < set ? `${shown} (slowed down from ${set})` : `${shown}`;
+}
+
+/** How long the last finished crawl took and how many pages it left. */
+function lastCrawl(crawl) {
+  if (crawl.last_duration_s == null) return duration(null);
+  return `${duration(crawl.last_duration_s)} for ${crawl.last_pages} ${crawl.last_pages === 1 ? 'page' : 'pages'}`;
 }
 
 function fact(label, value) {

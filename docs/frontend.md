@@ -82,7 +82,8 @@ API URL, and the API domain needs HTTPS of its own.
 Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is needed.
 
 ### Sites (`#/sites`)
-- Table: name, origin, state, pages, queued pages, errors, warnings, last scan.
+- Table: name, origin, state, pages, queued pages, errors, warnings, last scan,
+  how long the last crawl took.
 - Filter by state and "has issues", search by name or origin.
 - "Add site" form: URL (reduced to its origin, shown as a preview), name,
   `expect_noindex`.
@@ -93,14 +94,15 @@ Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is need
 - Uses `GET /issues`.
 
 ### Site (`#/sites/{id}`)
-- Header: state, current page, queued and new pages, next due time, throttling,
+- Header: state, current page, queued and new pages, the crawl rate, how long
+  the last crawl took and for how many pages, when the next one begins, throttling,
   and the number of linked files (PDFs, downloads). Those are not listed as
   pages; only the list of what was found through one page shows them.
 - Buttons: **Start**, **Stop**, **Rescan** (with a separate, confirmed
   "forget all pages and start over").
 - Site-level issues, if any.
 - Tabs: Pages, Issues, Ignore rules, Settings.
-- Refreshes its header every 10 s while the site is `discovering`, `crawling`
+- Refreshes its header every 10 s while the site is `crawling`
   or `throttled`,
   and once a minute otherwise.
 

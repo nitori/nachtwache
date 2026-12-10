@@ -59,7 +59,7 @@ export async function pageDetail(site, pageId, refreshSite) {
         fact('Found', source(site, page.source)),
         fact('Discovered', time(page.discovered_at)),
         fact('Last scanned', time(page.last_scanned_at)),
-        fact('Next scan', time(page.next_scan_at)),
+        fact('Next scan', page.next_scan_at ? time(page.next_scan_at) : 'with the next crawl'),
         page.ignored_issues > 0 && fact('Ignored issues', page.ignored_issues),
       ),
     );

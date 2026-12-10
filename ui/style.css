@@ -377,7 +377,6 @@ td .message {
 }
 
 .badge.info,
-.badge.state-discovering,
 .badge.state-crawling,
 .badge.state-fetching,
 .badge.state-queued {

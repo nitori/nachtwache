@@ -1,5 +1,6 @@
 //! The crawl loop of one site: wait until the site's rate allows the next
-//! request, take the next due page, scan it, repeat. Ends when the site is stopped or deleted.
+//! request, take the next due page, scan it, repeat. One full crawl after
+//! the other. Ends when the site is stopped or deleted.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,26 +24,42 @@ const ERROR_PAUSE: Duration = Duration::from_secs(30);
 /// Scans the due page of a site with the highest priority. Returns the page
 /// and how its scan ended, or `None` if nothing is due or the site is gone
 /// or stopped. No pacing: that is the job of [`run`].
+///
+/// Crawls begin and end here. When the next crawl is due it is begun, and
+/// the sitemaps are read before its first page. When a running crawl has
+/// nothing left to scan, it is ended.
 pub async fn scan_next(
     ctx: &ScanContext,
     handle: &CrawlerHandle,
     site_id: i64,
 ) -> anyhow::Result<Option<(PageRow, ScanOutcome)>> {
-    let Some(site) = db::sites::get(&ctx.db, site_id).await? else {
+    let Some(mut site) = db::sites::get(&ctx.db, site_id).await? else {
         return Ok(None);
     };
     if site.stopped {
         return Ok(None);
     }
-    // Once a day, before the first page: the sitemaps may know new pages.
-    if sitemap::is_due(&site, time::now(), ctx.rescan_after_s)
-        && db::pages::next_due(&ctx.db, site_id, time::now())
-            .await?
-            .is_some()
+
+    let now = time::now();
+    if site
+        .next_crawl_at(ctx.crawl_every_s, now)
+        .is_some_and(|at| at <= now)
     {
+        let mut tx = ctx.db.begin().await?;
+        super::begin(&mut tx, site_id, now).await?;
+        tx.commit().await?;
+        let Some(begun) = db::sites::get(&ctx.db, site_id).await? else {
+            return Ok(None);
+        };
+        site = begun;
+    }
+    // Before the first page of a crawl: the sitemaps may know more pages.
+    if site.crawl_running() && site.sitemap_checked_at.is_none() {
         sitemap::refresh(ctx, &site).await?;
     }
+
     let Some(page) = db::pages::next_due(&ctx.db, site_id, time::now()).await? else {
+        super::finish_if_done(&ctx.db, site_id, time::now()).await?;
         return Ok(None);
     };
 
@@ -98,11 +115,24 @@ pub async fn run(ctx: ScanContext, handle: CrawlerHandle, site_id: i64, wake: Ar
                 jitter = throttle::jitter();
             }
             Ok(None) => {
-                // Nothing is due: sleep until the next page is.
-                let wait = match db::pages::earliest_due_at(&ctx.db, site_id).await {
-                    Ok(Some(due_at)) => seconds((due_at - time::now()).max(1)).min(MAX_IDLE_SLEEP),
-                    _ => MAX_IDLE_SLEEP,
+                // Nothing is due: sleep until a page is (a retry), or until
+                // the next crawl begins.
+                let now = time::now();
+                let page_due_at = db::pages::earliest_due_at(&ctx.db, site_id)
+                    .await
+                    .ok()
+                    .flatten();
+                let crawl_due_at = match db::sites::get(&ctx.db, site_id).await {
+                    Ok(Some(site)) => site.next_crawl_at(ctx.crawl_every_s, now),
+                    _ => None,
                 };
+                let wait = [page_due_at, crawl_due_at]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .map_or(MAX_IDLE_SLEEP, |at| {
+                        seconds((at - now).max(1)).min(MAX_IDLE_SLEEP)
+                    });
                 sleep_or_wake(wait, &wake).await;
             }
             Err(err) => {

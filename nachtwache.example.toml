@@ -38,5 +38,6 @@ var_dir = "var"
 # bytes on the wire. A number of bytes, or K, M, G in steps of 1024.
 # max_body_bytes = "5M"
 
-# Hours until a scanned page is due again.
+# Hours from the start of one crawl of a site to the start of the next. A crawl
+# that takes longer is followed by the next one directly.
 # rescan_after_h = 24

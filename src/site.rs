@@ -15,11 +15,9 @@ use crate::issues::kind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SiteState {
-    /// Pages that were never scanned are waiting: scanning at the fast pace.
-    Discovering,
-    /// Known pages are due and being scanned again.
+    /// A crawl is running, or pages wait for a scan that was asked for.
     Crawling,
-    /// Nothing is due.
+    /// The last crawl has ended and the next has not begun.
     Idle,
     /// Scanning at a reduced pace after 429s or server errors.
     Throttled,
@@ -28,17 +26,10 @@ pub enum SiteState {
 }
 
 impl SiteState {
-    pub const ALL: [SiteState; 5] = [
-        Self::Discovering,
-        Self::Crawling,
-        Self::Idle,
-        Self::Throttled,
-        Self::Stopped,
-    ];
+    pub const ALL: [SiteState; 4] = [Self::Crawling, Self::Idle, Self::Throttled, Self::Stopped];
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Discovering => "discovering",
             Self::Crawling => "crawling",
             Self::Idle => "idle",
             Self::Throttled => "throttled",

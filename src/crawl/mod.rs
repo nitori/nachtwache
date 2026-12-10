@@ -14,18 +14,57 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use tokio::sync::Notify;
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::config::Config;
 use crate::db;
 use crate::db::pages::PageRow;
+use crate::time::UnixSeconds;
 use fetch::Fetcher;
 use scan::{ScanContext, ScanOutcome};
 
 /// How often the supervisor compares workers and sites without being asked.
 const RECONCILE_EVERY: Duration = Duration::from_secs(30);
+
+/// Begins a new crawl of a site, whether or not one is running: it starts
+/// from the always-scan pages, and the sitemaps are read again. Nothing else
+/// waits for a scan any more. Returns whether the site exists.
+pub async fn begin(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    now: UnixSeconds,
+) -> sqlx::Result<bool> {
+    let Some(seq) = db::sites::begin_crawl(conn, site_id, now).await? else {
+        return Ok(false);
+    };
+    db::pages::begin_crawl(conn, site_id, seq, now).await?;
+    Ok(true)
+}
+
+/// Ends the running crawl of a site, if every page it reached has been
+/// scanned: the pages it did not reach are deleted with their issues, and
+/// the time it took is noted. Returns whether it ended.
+pub async fn finish_if_done(db: &SqlitePool, site_id: i64, now: UnixSeconds) -> sqlx::Result<bool> {
+    let mut tx = db.begin().await?;
+    let Some(site) = db::sites::get_in(&mut tx, site_id).await? else {
+        return Ok(false);
+    };
+    if !site.crawl_running() || db::pages::has_pending(&mut tx, site_id).await? {
+        return Ok(false);
+    }
+    let removed = db::pages::delete_unreached(&mut tx, site_id, site.crawl_seq).await?;
+    if removed > 0 {
+        // Issues about links to the deleted pages went with them.
+        db::issues::refresh_page_counters(&mut tx, site_id, None).await?;
+    }
+    let pages = db::pages::count_reached(&mut tx, site_id, site.crawl_seq).await?;
+    db::sites::finish_crawl(&mut tx, site_id, pages, now).await?;
+    tx.commit().await?;
+    tracing::debug!(site_id, pages, removed, "crawl finished");
+    Ok(true)
+}
 
 /// The page a site's worker is fetching right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,7 +226,7 @@ impl Crawler {
             ctx: ScanContext {
                 db,
                 fetcher: Arc::new(Fetcher::new(config)?),
-                rescan_after_s: config.rescan_after_h * 3600,
+                crawl_every_s: config.rescan_after_h * 3600,
             },
             handle,
         })

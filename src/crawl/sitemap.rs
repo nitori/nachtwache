@@ -122,18 +122,12 @@ async fn get(ctx: &ScanContext, url: &Url, max_bytes: usize) -> Answer {
     }
 }
 
-/// Whether the sitemaps of a site should be read again.
-pub fn is_due(site: &SiteRow, now: UnixSeconds, every_s: i64) -> bool {
-    site.sitemap_checked_at
-        .is_none_or(|checked_at| checked_at + every_s <= now)
-}
-
-/// Reads `robots.txt` and the sitemaps of a site and brings its pages in line:
-/// listed URLs become pages, `in_sitemap` is set, and pages that were only
-/// known from the sitemap and are no longer listed are scrapped.
+/// Reads `robots.txt` and the sitemaps of a site at the start of a crawl:
+/// listed URLs become pages of the crawl, and `in_sitemap` is set.
 ///
 /// When a file could not be fetched (server error, timeout), nothing is
-/// removed and nothing is resolved; the next reading decides.
+/// resolved and the pages that were only known from a sitemap stay; the next
+/// crawl decides.
 pub async fn refresh(ctx: &ScanContext, site: &SiteRow) -> anyhow::Result<()> {
     let settings = site.settings();
     let checks = CheckSettings::new(site.expect_noindex, &settings);
@@ -252,16 +246,13 @@ pub async fn refresh(ctx: &ScanContext, site: &SiteRow) -> anyhow::Result<()> {
     findings.retain(|finding| checks.enabled(finding.kind));
     let now = time::now();
     let mut tx = ctx.db.begin().await?;
-    let sync = scrap::sync_sitemap(
-        &mut tx,
-        site.id,
-        site.max_pages,
-        &listed,
-        &wanted,
-        complete,
+    let crawl = scrap::Crawl {
+        site_id: site.id,
+        max_pages: site.max_pages,
+        seq: site.crawl_seq,
         now,
-    )
-    .await?;
+    };
+    let sync = scrap::sync_sitemap(&mut tx, crawl, &listed, &wanted, complete).await?;
     sync::site_findings(&mut tx, site.id, &decided, &findings, now).await?;
     db::sites::set_sitemap_checked(&mut tx, site.id, now).await?;
     tx.commit().await?;
@@ -271,7 +262,7 @@ pub async fn refresh(ctx: &ScanContext, site: &SiteRow) -> anyhow::Result<()> {
         files,
         listed = listed.len(),
         added = sync.added,
-        removed = sync.removed,
+        reached = sync.reached,
         complete,
         "sitemaps read"
     );

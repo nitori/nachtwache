@@ -51,6 +51,17 @@ export function time(iso) {
   return h('time', { datetime: iso, title: iso }, text);
 }
 
+/** A number of seconds as people say it: "42 s", "14 min", "1 h 5 min". */
+export function duration(seconds) {
+  if (seconds == null) return h('span', { class: 'muted' }, '–');
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+  return `${Math.round(hours / 24)} days`;
+}
+
 /** A small coloured label: a state, a severity, a tag. */
 export function badge(text, kind = '') {
   return h('span', { class: `badge ${kind}` }, text);

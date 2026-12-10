@@ -2,10 +2,10 @@
 
 import { api } from '../api.js';
 import { filterBar, pagedTable } from '../list.js';
-import { badge, debounce, field, h, run, select, time } from '../util.js';
+import { badge, debounce, duration, field, h, run, select, time } from '../util.js';
 
 export function sitesView() {
-  const state = select([['', 'any state'], 'discovering', 'crawling', 'idle', 'throttled', 'stopped'], {
+  const state = select([['', 'any state'], 'crawling', 'idle', 'throttled', 'stopped'], {
     onchange: () => table.reload(),
   });
   const hasIssues = h('input', { type: 'checkbox', onchange: () => table.reload() });
@@ -47,6 +47,8 @@ export function sitesView() {
       { title: 'Errors', class: 'num', cell: (site) => count(site.issues.errors, 'error') },
       { title: 'Warnings', class: 'num', cell: (site) => count(site.issues.warnings, 'warning') },
       { title: 'Last scan', cell: (site) => time(site.crawl.last_scan_at) },
+      // How long the last full crawl of the site took.
+      { title: 'Last crawl took', class: 'num', cell: (site) => duration(site.crawl.last_duration_s) },
     ],
   });
 

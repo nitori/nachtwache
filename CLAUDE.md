@@ -3,9 +3,9 @@
 A self-hosted crawler that watches websites (mostly TYPO3 and WordPress) for
 problems and serves the results through a JSON API.
 
-It crawls each site from front to end, re-scans every page about once a day,
-both at the site's own rate (pages per minute, 10 by default),
-and runs each response through a set of
+It crawls each site from front to end in full crawls, about one a day, at the
+site's own rate (pages per minute, 10 by default), and runs each response
+through a set of
 checkers: HTTP errors, `noindex`, TYPO3 "Oops, an error occurred!", `t3://`
 links, PHP and WordPress error output, broken links, and more.
 
@@ -33,12 +33,16 @@ When a design decision changes, update the matching doc in the same change.
 ## Key design points
 
 - **Site = origin.** A site is bound to scheme + host + port. Only that origin is crawled.
-- **One source per page.** Every page remembers the one page (or sitemap) it
-  was found on. When that source is scanned and no longer links to it, the page
-  is deleted together with everything found through it.
-- **No daily batch.** Each page has a `next_scan_at`; each site has its own
-  worker. Temporary faults (429, 5xx, timeouts) are retried and slow the site
-  down before they become issues.
+- **Full crawls.** A crawl starts from the always-scan pages and the
+  sitemaps and follows the links; it ends when every page it reached has been
+  scanned, however long that takes. The page list is its result, not its plan:
+  what it finds is compared with what is known as it comes in, and what it did
+  not reach is deleted at its end. The next crawl begins a day after this one
+  began.
+- **One source per page.** Every page remembers the one page (or sitemap)
+  that reached it first in the current crawl.
+- **No daily batch.** Each site has its own worker. Temporary faults (429,
+  5xx, timeouts) are retried and slow the site down before they become issues.
 - **Checkers** get the fetched and once-parsed page and emit findings. Findings
   become issues that open and resolve by themselves.
 - **Tags** are the kinds of a page's open issues. **Ignore rules** silence

@@ -38,14 +38,14 @@ const MAINTENANCE_WAIT_S: i64 = 300;
 pub struct ScanContext {
     pub db: SqlitePool,
     pub fetcher: Arc<Fetcher>,
-    /// Seconds until a scanned page is due again.
-    pub rescan_after_s: i64,
+    /// Seconds from the start of one crawl of a site to the start of the next.
+    pub crawl_every_s: i64,
 }
 
 /// How a scan ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanOutcome {
-    /// The result is stored and the page is scheduled for its next regular scan.
+    /// The result is stored. The page waits for nothing until the next crawl.
     Finished,
     /// A temporary fault; the page is tried again at this time.
     Retry { at: UnixSeconds },
@@ -98,7 +98,7 @@ fn judge(fetched: &Result<Fetched, FetchError>) -> Verdict {
 /// What a finished scan means for the pages found through the scanned page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Children {
-    /// The scan says nothing about them.
+    /// The scan says nothing about them: what the page led to before stays.
     Keep,
     /// The page leads to exactly these paths now.
     /// Each with how the page leads to it.
@@ -195,16 +195,27 @@ pub async fn scan_page(
         return Ok(ScanOutcome::Finished);
     };
 
-    db::pages::record_result(
-        &mut tx,
-        page.id,
-        &analysis.result,
-        now,
-        now + ctx.rescan_after_s,
-    )
-    .await?;
-    if let Children::Replace(found) = &analysis.children {
-        scrap::sync_children(&mut tx, site.id, site.max_pages, page.id, found, now).await?;
+    db::pages::record_result(&mut tx, page.id, &analysis.result, now).await?;
+
+    // What the page leads to belongs to the crawl that reached the page. A
+    // page the current crawl has not reached (it is scanned on request) may
+    // be gone at its end, so nothing is hung on it.
+    let seq = db::sites::crawl_seq(&mut tx, site.id).await?;
+    if source.crawl_seq >= seq {
+        match &analysis.children {
+            Children::Replace(found) => {
+                let crawl = scrap::Crawl {
+                    site_id: site.id,
+                    max_pages: site.max_pages,
+                    seq,
+                    now,
+                };
+                scrap::sync_children(&mut tx, crawl, page.id, found).await?;
+            }
+            Children::Keep => {
+                db::pages::carry_over_children(&mut tx, page.id, seq, now).await?;
+            }
+        }
     }
 
     // Issues about the page itself.

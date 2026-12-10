@@ -58,7 +58,8 @@ struct PageResponse {
     open_warnings: i64,
     discovered_at: ApiTime,
     last_scanned_at: Option<ApiTime>,
-    next_scan_at: ApiTime,
+    /// `null` for a page that waits for nothing: the next crawl scans it.
+    next_scan_at: Option<ApiTime>,
 }
 
 /// Where a page was found.
@@ -129,7 +130,7 @@ impl PageResponse {
             discovered_at: page.discovered_at.into(),
             last_scanned_at: ApiTime::opt(page.last_scanned_at),
             // 0 marks an explicitly requested scan; it is due "now", not in 1970.
-            next_scan_at: page.next_scan_at.max(page.discovered_at).into(),
+            next_scan_at: ApiTime::opt(page.next_scan_at.map(|at| at.max(page.discovered_at))),
         }
     }
 }
