@@ -239,6 +239,7 @@ scanned, and the site stays `stopped` until `start` or `rescan`.
   "url": "https://www.example.org/produkte/alpha/",
   "state": "done",
   "tags": ["noindex", "broken_link"],
+  "tag_counts": { "noindex": 1, "broken_link": 2 },
   "status": 200,
   "fetch_error": null,
   "content_type": "text/html; charset=utf-8",
@@ -272,6 +273,10 @@ holds `url` (the sitemap's URL) instead of `page_id` and `path`.
 gave a result and it has no open error or warning. Info tags such as
 `redirect` can appear next to `ok`. A page that is `queued` for its first scan
 or `retrying` has no `ok`, so its tags can be empty.
+
+`tag_counts`: the number of open issues behind each tag. It is more than 1
+when a page has several issues of one kind, e.g. two broken links. `ok` is
+not in it.
 
 ### `GET /sites/{site_id}/pages`
 

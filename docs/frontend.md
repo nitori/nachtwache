@@ -107,7 +107,8 @@ Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is need
 ### Pages tab (`#/sites/{id}/pages`)
 - Tag bar from `GET /sites/{id}/tags` with counts; clicking a tag filters.
 - Toggle "only pages with issues" (on by default).
-- Table: path, state, status, tags, last scanned. Search by path.
+- Table: path, state, status, tags, last scanned. Search by path. A tag
+  shows a count when the page has several issues of that kind ("broken_link ×2").
 - Button **Rescan listed**: scans every page the current filters match again
   (all of them, not only the ones on screen), after a confirmation that names
   the number.

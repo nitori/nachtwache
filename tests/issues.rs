@@ -254,6 +254,10 @@ async fn a_broken_link_is_reported_on_the_page_with_the_link() {
     );
     assert_eq!(crawl.tags("/a/").await, ["broken_link"]);
     assert_eq!(crawl.page("/a/").await["open_errors"], 2);
+    assert_eq!(
+        crawl.page("/a/").await["tag_counts"],
+        json!({ "broken_link": 2 })
+    );
 
     let a_id = crawl.page("/a/").await["id"].as_i64().unwrap();
     let weg_id = crawl.page("/weg/").await["id"].as_i64().unwrap();

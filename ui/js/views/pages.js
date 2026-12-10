@@ -112,7 +112,7 @@ export function pageColumns(site, severities = () => ({})) {
     { title: 'Status', class: 'num', cell: (page) => status(page) },
     {
       title: 'Tags',
-      cell: (page) => h('span', { class: 'tags' }, page.tags.map((name) => tag(name, severities()[name]))),
+      cell: (page) => h('span', { class: 'tags' }, page.tags.map((name) => tag(name, severities()[name], page.tag_counts[name]))),
     },
     { title: 'Last scanned', cell: (page) => time(page.last_scanned_at) },
   ];

@@ -56,9 +56,14 @@ export function badge(text, kind = '') {
   return h('span', { class: `badge ${kind}` }, text);
 }
 
-/** The badge of a tag. `severity` colours it, if it is known. */
-export function tag(name, severity) {
-  return badge(name, name === 'ok' ? 'ok' : (severity ?? 'tag'));
+/**
+ * The badge of a tag. `severity` colours it, if it is known. `count` is the
+ * number of issues behind it on a page, shown when there are several.
+ */
+export function tag(name, severity, count = 1) {
+  const el = badge(count > 1 ? `${name} ×${count}` : name, name === 'ok' ? 'ok' : (severity ?? 'tag'));
+  if (count > 1) el.title = `${count} issues of this kind on the page`;
+  return el;
 }
 
 /**

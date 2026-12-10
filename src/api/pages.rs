@@ -1,5 +1,7 @@
 //! Page endpoints of a site. See `docs/api.md`.
 
+use std::collections::BTreeMap;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -40,6 +42,8 @@ struct PageResponse {
     url: String,
     state: PageState,
     tags: Vec<String>,
+    /// The open issues behind each tag; a page can have several of one kind.
+    tag_counts: BTreeMap<String, i64>,
     status: Option<i64>,
     fetch_error: Option<String>,
     content_type: Option<String>,
@@ -104,6 +108,7 @@ impl PageResponse {
                 row.state
             },
             tags,
+            tag_counts: row.tag_counts.0.clone(),
             status: page.status,
             fetch_error: page.fetch_error.clone(),
             content_type: page.content_type.clone(),

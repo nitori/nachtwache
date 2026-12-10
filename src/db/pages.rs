@@ -1,6 +1,6 @@
 //! Queries on `pages` and the `page_overview` view.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use sqlx::types::Json;
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
@@ -93,6 +93,8 @@ pub struct PageOverviewRow {
     pub ignored_issues: i64,
     /// Kinds of the open, non-ignored issues.
     pub tags: Json<Vec<String>>,
+    /// How many of those issues there are of each kind.
+    pub tag_counts: Json<BTreeMap<String, i64>>,
     /// Never `Fetching`: only the running crawler knows that.
     #[sqlx(try_from = "String")]
     pub state: PageState,

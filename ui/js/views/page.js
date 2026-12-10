@@ -48,7 +48,7 @@ export async function pageDetail(site, pageId, refreshSite) {
         'dl',
         { class: 'facts' },
         fact('Status', status(page)),
-        fact('Tags', h('span', { class: 'tags' }, page.tags.map((name) => tag(name, severities[name])))),
+        fact('Tags', h('span', { class: 'tags' }, page.tags.map((name) => tag(name, severities[name], page.tag_counts[name])))),
         fact('Title', page.title ?? '–'),
         fact('Type', page.content_type ?? '–'),
         fact('Response time', page.response_ms == null ? '–' : `${page.response_ms} ms`),
