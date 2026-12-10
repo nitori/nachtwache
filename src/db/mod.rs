@@ -1,6 +1,7 @@
 //! Database access. Functions here return plain row structs and know nothing
 //! about HTTP; the API layer maps rows to its own response types.
 
+pub mod dns;
 pub mod ignore_rules;
 pub mod issues;
 pub mod pages;

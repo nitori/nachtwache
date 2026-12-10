@@ -9,12 +9,16 @@ through a set of
 checkers: HTTP errors, `noindex`, TYPO3 "Oops, an error occurred!", `t3://`
 links, PHP and WordPress error output, broken links, and more.
 
+Next to the crawl it looks up the DNS records of each site's host and
+registrable domain once a day and keeps a history of their changes.
+
 **Status:** milestones 1 to 5 of 6 are implemented (`docs/plan.md` §8):
 config, database schema, API foundation (auth, errors, pagination), site
 endpoints, the crawl loop (fetching, link discovery, sources and scrapping,
 scheduling, retries and throttling) with the page endpoints, the checkers
 with issues, tags and ignore rules, robots.txt, sitemaps and site-level
-issues, and the admin frontend in `ui/`. The container image and its GitHub
+issues, and the admin frontend in `ui/`. DNS tracking (`docs/plan.md` §10)
+is implemented as well. The container image and its GitHub
 workflow exist (`docs/deployment.md`). Not yet: the email digest and pruning
 of resolved issues.
 The design lives in `docs/` and should be read before writing code.
@@ -43,6 +47,9 @@ When a design decision changes, update the matching doc in the same change.
   that reached it first in the current crawl.
 - **No daily batch.** Each site has its own worker. Temporary faults (429,
   5xx, timeouts) are retried and slow the site down before they become issues.
+- **DNS tracking** is apart from the crawl: a task of its own (`dns::run`)
+  that stores what it finds through `dns::store`. Changes are history, not
+  issues.
 - **Checkers** get the fetched and once-parsed page and emit findings. Findings
   become issues that open and resolve by themselves.
 - **Tags** are the kinds of a page's open issues. **Ignore rules** silence
@@ -80,7 +87,7 @@ Rust (edition 2024), `tokio`, `axum`, `reqwest` (rustls), `sqlx` with SQLite,
   `query_as`) and knows nothing about HTTP. Queries are runtime-checked, so no
   database is needed at build time.
 - Domain logic that is neither (origin, site settings, crawler, checkers,
-  issues) lives in its own top-level modules with unit tests next to it.
+  issues, DNS tracking) lives in its own top-level modules with unit tests next to it.
 - A checker is a pure function in `checks/` over the `PageContext`, listed in
   `checks::CHECKERS`. A new kind of issue also goes into `issues::kind`, the
   table in `docs/plan.md` §4 and, if its details matter, `docs/api.md`.

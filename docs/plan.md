@@ -18,7 +18,7 @@ about once a day), runs each response through a set of checkers, and exposes the
 
 Not in scope: uptime monitoring (a separate Uptime Kuma instance does that).
 Not in the first version: checking external links, checking assets (images,
-CSS, JS), TLS/DNS checks.
+CSS, JS), TLS checks. DNS records are tracked for changes (§10), not checked.
 
 ## 2. Concepts
 
@@ -556,6 +556,31 @@ CREATE TABLE ignore_rules (
     note            TEXT NOT NULL DEFAULT '',
     created_at      INTEGER NOT NULL
 );
+-- DNS tracking, see section 10. sites also has
+--   dns_check_at INTEGER  -- when the records are looked up next; NULL = at once
+CREATE TABLE dns_records (
+    id              INTEGER PRIMARY KEY,
+    site_id         INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+    name            TEXT NOT NULL,                  -- www.example.org, example.org, _dmarc.example.org
+    record_type     TEXT NOT NULL,                  -- A, AAAA, CNAME, MX, NS, TXT
+    rdata           TEXT NOT NULL DEFAULT '[]',     -- JSON array of the values, sorted; [] = no such record
+    first_seen_at   INTEGER NOT NULL,
+    checked_at      INTEGER NOT NULL,               -- the last lookup that got an answer
+    changed_at      INTEGER,                        -- NULL = unchanged since the first lookup
+    UNIQUE (site_id, name, record_type)
+);
+
+CREATE TABLE dns_changes (
+    id              INTEGER PRIMARY KEY,
+    site_id         INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+    name            TEXT NOT NULL,
+    record_type     TEXT NOT NULL,
+    old_rdata       TEXT NOT NULL,                  -- JSON arrays, as in dns_records.rdata
+    new_rdata       TEXT NOT NULL,
+    changed_at      INTEGER NOT NULL
+);
+CREATE INDEX dns_changes_site ON dns_changes (site_id, changed_at);
+
 CREATE UNIQUE INDEX issues_open ON issues (site_id, ifnull(page_id, 0), kind, fingerprint)
     WHERE resolved_at IS NULL;
 CREATE INDEX issues_page ON issues (page_id, resolved_at);
@@ -661,6 +686,7 @@ nachtwache/
 │   ├── page.rs                 # PageState, SourceKind
 │   ├── time.rs                 # unix seconds in the database, RFC 3339 in the API
 │   ├── size.rs                 # sizes as people write them: "5M"
+│   ├── dns.rs                  # DNS tracking: which names, the lookups, the daily task
 │   │
 │   ├── api/
 │   │   ├── mod.rs              # router
@@ -672,7 +698,8 @@ nachtwache/
 │   │   ├── sites.rs            # CRUD, start / rescan / stop
 │   │   ├── pages.rs            # page list, page detail, tags
 │   │   ├── issues.rs           # issue lists, per site and across sites
-│   │   └── ignore_rules.rs     # ignore rules, "ignore this issue"
+│   │   ├── ignore_rules.rs     # ignore rules, "ignore this issue"
+│   │   └── dns.rs              # DNS records and their changes
 │   │
 │   ├── crawl/
 │   │   ├── mod.rs              # Crawler: one worker per site, reacts to create/delete/start/stop;
@@ -708,6 +735,7 @@ nachtwache/
 │       ├── sites.rs
 │       ├── pages.rs
 │       ├── issues.rs           # issues, tag counts, the issue counters on pages
+│       ├── dns.rs              # DNS records and their changes
 │       └── ignore_rules.rs
 └── tests/
     ├── common/                 # the app on a temporary database, driven through its router;
@@ -721,7 +749,7 @@ nachtwache/
 Each checker is tested next to its code with small pieces of HTML.
 
 Dependencies: `tokio`, `axum`, `tower-http`, `reqwest` (rustls), `sqlx`
-(sqlite), `scraper`, `flate2`, `url`, `regex`, `serde`,
+(sqlite), `scraper`, `flate2`, `url`, `regex`, `hickory-resolver`, `psl`, `serde`,
 `serde_json`, `toml`, `jiff`, `lettre`, `tracing`, `thiserror`, `anyhow`;
 `wiremock` for tests.
 
@@ -759,3 +787,66 @@ Dependencies: `tokio`, `axum`, `tower-http`, `reqwest` (rustls), `sqlx`
 - **External links and assets** are not checked. Broken images would be the
   most useful addition here.
 - **robots.txt `Disallow`** is not obeyed, since these are our own sites.
+
+## 10. DNS tracking
+
+The DNS records of every site are looked up about once a day, and every
+change is kept. The reason is mail: an SPF record that is edited or lost
+breaks the mail of a domain without anything on the website showing it. The
+same goes for a moved `A` record or changed name servers.
+
+**Which names.** For a site at `https://www.example.org`:
+
+| Name                 | Types                              |
+|----------------------|------------------------------------|
+| `www.example.org`    | `A`, `AAAA`, `CNAME`, `MX`, `NS`, `TXT` |
+| `example.org`        | the same                           |
+| `_dmarc.example.org` | `TXT`                              |
+
+- The first is the host of the site's origin, whatever subdomain that is.
+- The second is its registrable domain: the part that is registered, by the
+  public suffix list (`example.co.uk` for `shop.example.co.uk`). It is left
+  out if the host is that domain already.
+- SPF is a `TXT` record of the domain and DMARC one of `_dmarc.` below it, so
+  both are covered.
+- A site whose host is an IP address or a name without a dot has no records
+  to track.
+- A development or staging site (`expect_noindex`) is not tracked: its host
+  is a preview address, and its DNS is not what goes live. Records that were
+  stored before the setting was ticked stay, and tracking goes on from them
+  when it is unticked.
+
+**Lookups.**
+- A task of its own, apart from the crawl: one site after the other, each
+  24 hours after its last lookups. Stopped sites are looked up too; stopping
+  is about requests to the site.
+- A new site is looked up at once, and so is a site whose lookup was asked
+  for through the API.
+- The name servers the system is configured with are asked (`resolv.conf`),
+  without a cache of our own.
+- "No such record" is an answer: the empty one. No answer at all (a timeout,
+  a failing name server) says nothing: the stored record stays as it is, and
+  the site is looked up again after an hour.
+- For a name that is an alias, the answers are those of its target, as for
+  any other client. The `CNAME` itself is tracked as well.
+
+**What is stored.**
+- Per name and type, the values of the last answer, sorted, so the order in
+  which a server lists them makes no difference. A `TXT` record sent in
+  several pieces is one value. Host names are lower case without the final dot;
+  an `MX` value is `10 mail.example.org`.
+- The first answer is the starting point and no change. Every later answer
+  that differs is one row in `dns_changes` with the values before and after.
+  A record that appears or goes is a change like any other.
+- Changes are never pruned: there are few, and the old ones are the point.
+
+**What is not done.**
+- Changes are not issues, and nothing is checked for being right (a valid
+  SPF syntax, an address that matches the server). The history is there to be
+  read: in the admin frontend and through the API. Reporting changes belongs
+  to the notifications of milestone 6.
+- Services that answer with changing addresses (some CDNs and load balancers)
+  produce a change with every difference. If that turns out to be noise, a
+  per-site list of names and types to leave out is the remedy.
+- DKIM records are not tracked: their names contain a selector that cannot be
+  guessed.

@@ -29,6 +29,10 @@ mostly TYPO3 and WordPress, without looking at each one by hand.
 - **Is polite.** Each site has its own rate, 10 pages per minute by default.
   Temporary faults (429, 5xx, timeouts) are retried and slow
   the site down before they become issues.
+- **Tracks DNS records.** The `A`, `AAAA`, `CNAME`, `MX`, `NS` and `TXT`
+  records of each site's host and of its registrable domain, and the DMARC
+  record, are looked up once a day. Every change is kept, so a lost SPF record
+  or a moved address can be traced. Development and staging sites are left out.
 - **Lets you silence what is intended** with ignore rules per site.
 
 Uptime monitoring is not in scope. The email digest of new issues is planned

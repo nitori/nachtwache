@@ -78,6 +78,9 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
 | GET    | `/sites/{site_id}/ignore-rules`         | Ignore rules of the site                        |
 | POST   | `/sites/{site_id}/ignore-rules`         | Create an ignore rule                           |
 | DELETE | `/sites/{site_id}/ignore-rules/{rule_id}` | Delete an ignore rule                         |
+| GET    | `/sites/{site_id}/dns`                  | DNS records of the site's host and domain       |
+| GET    | `/sites/{site_id}/dns/changes`          | History of their changes                        |
+| POST   | `/sites/{site_id}/dns/check`            | Look the records up again now                   |
 |        | **Across sites**                        |                                                 |
 | GET    | `/issues`                               | Issues of all sites                             |
 | GET    | `/kinds`                                | Every kind of issue there is                    |
@@ -504,6 +507,62 @@ Returns `201`. Matching open issues are marked ignored at once.
 
 ### `DELETE /sites/{site_id}/ignore-rules/{rule_id}`
 `204`. The issues it silenced count again at once.
+
+---
+
+## DNS
+
+The DNS records of a site's host and of its registrable domain are looked up
+about once a day, and every change is kept. See
+[plan.md](plan.md#10-dns-tracking) for the names and types.
+
+### `GET /sites/{site_id}/dns`
+The records the site has right now, in the usual list envelope:
+```json
+{
+  "name": "example.org",
+  "type": "TXT",
+  "values": ["google-site-verification=…", "v=spf1 include:_spf.example.org -all"],
+  "first_seen_at": "2026-12-10T09:00:00Z",
+  "checked_at": "2026-12-12T09:00:04Z",
+  "changed_at": "2026-12-11T09:00:03Z"
+}
+```
+- One item per name and type that has a record: the host of the site first,
+  then its registrable domain, then `_dmarc.` below it.
+- `type` is one of `A`, `AAAA`, `CNAME`, `MX`, `NS`, `TXT`. `values` are
+  sorted; an `MX` value is `10 mail.example.org`.
+- `checked_at` is the last lookup that got an answer. `changed_at` is `null`
+  while the values are those of the first lookup.
+- The list is empty until the first lookup, which follows the creation of a
+  site within seconds, and for a site whose host is an IP address.
+- A site with `expect_noindex` (development or staging) is not tracked: its
+  lists hold what was stored before, usually nothing.
+
+### `GET /sites/{site_id}/dns/changes`
+What changed, newest first:
+```json
+{
+  "id": 12,
+  "name": "example.org",
+  "type": "TXT",
+  "old_values": ["v=spf1 include:_spf.example.org -all"],
+  "new_values": ["v=spf1 include:_spf.example.org include:mailer.example.net -all"],
+  "added": ["v=spf1 include:_spf.example.org include:mailer.example.net -all"],
+  "removed": ["v=spf1 include:_spf.example.org -all"],
+  "changed_at": "2026-12-11T09:00:03Z"
+}
+```
+`added` and `removed` are the difference between the two lists. A record that
+appears has no `old_values`, one that goes no `new_values`. The first lookup
+is the starting point and not a change.
+
+Query: `name`, `type`, `limit`, `offset`.
+
+### `POST /sites/{site_id}/dns/check`
+Looks the records up again now instead of at their daily time. Returns `202`
+without a body; the lookups take a few seconds. `409` for a site with
+`expect_noindex`, whose records are not tracked.
 
 ---
 

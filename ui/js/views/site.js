@@ -2,6 +2,7 @@
 
 import { api } from '../api.js';
 import { badge, button, clip, duration, fill, h, run, time } from '../util.js';
+import { dnsTab } from './dns.js';
 import { ignoreRulesTab } from './ignore-rules.js';
 import { issuesTab, issueSummary } from './issues.js';
 import { pageDetail } from './page.js';
@@ -12,6 +13,7 @@ import { count } from './sites.js';
 const TABS = [
   ['pages', 'Pages'],
   ['issues', 'Issues'],
+  ['dns', 'DNS'],
   ['ignore-rules', 'Ignore rules'],
   ['settings', 'Settings'],
 ];
@@ -131,6 +133,7 @@ export async function siteView(context, id, tab, pageId) {
     : await {
         pages: () => pagesTab(site),
         issues: () => issuesTab(site, refresh),
+        dns: () => dnsTab(site),
         'ignore-rules': () => ignoreRulesTab(site, refresh),
         settings: () => settingsTab(site),
       }[tab]();

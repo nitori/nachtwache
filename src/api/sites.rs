@@ -359,6 +359,8 @@ async fn create(
     db::pages::set_always_scan(&mut tx, id, &always_scan, now).await?;
     tx.commit().await?;
     state.crawler.wake();
+    // Its DNS records are looked up at once, too.
+    state.dns.notify_one();
 
     Ok((StatusCode::CREATED, Json(load_site(&state, id).await?)))
 }

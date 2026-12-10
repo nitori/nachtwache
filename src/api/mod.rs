@@ -4,6 +4,7 @@
 //! rows to their own response types.
 
 mod auth;
+mod dns;
 pub mod error;
 mod extract;
 mod ignore_rules;
@@ -34,6 +35,7 @@ pub fn router(state: AppState) -> Router {
         .merge(pages::routes())
         .merge(issues::routes())
         .merge(ignore_rules::routes())
+        .merge(dns::routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_token,

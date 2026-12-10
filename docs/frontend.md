@@ -101,7 +101,7 @@ Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is need
 - Buttons: **Start**, **Stop**, **Rescan** (with a separate, confirmed
   "forget all pages and start over").
 - Site-level issues, if any.
-- Tabs: Pages, Issues, Ignore rules, Settings.
+- Tabs: Pages, Issues, DNS, Ignore rules, Settings.
 - Refreshes its header every 10 s while the site is `crawling`
   or `throttled`,
   and once a minute otherwise.
@@ -132,6 +132,15 @@ Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is need
   (the link kinds and `custom_pattern`). Site-level issues have no button;
   they are switched off in the settings.
 - Uses `GET /sites/{id}/issues`, `POST …/ignore`, `GET /kinds` for the filter.
+
+### DNS tab (`#/sites/{id}/dns`)
+- Table of the records the site has now: name, type, values, when they last
+  changed, when they were last looked up.
+- Below it the history of changes, newest first: when, name, type, the values
+  that went and the values that came.
+- Button **Look up now**.
+- For a development or staging site only a note that DNS is not tracked.
+- Uses `GET /sites/{id}/dns`, `GET …/dns/changes`, `POST …/dns/check`.
 
 ### Ignore rules tab (`#/sites/{id}/ignore-rules`)
 - Table: kind, path or pattern, note, number of issues it silences, **Delete**.
