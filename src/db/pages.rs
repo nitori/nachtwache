@@ -300,6 +300,45 @@ pub async fn has_pending(conn: &mut SqliteConnection, site_id: i64) -> sqlx::Res
     .await
 }
 
+/// A page that a crawl no longer reached.
+#[derive(Debug, Clone, FromRow)]
+pub struct GonePage {
+    pub path: String,
+    pub title: Option<String>,
+}
+
+/// The pages of a site that crawl number `seq` did not reach and that are
+/// worth a note in the report as gone: pages that answered with 2xx when
+/// they were last scanned and whose link is gone, or that a sitemap no
+/// longer lists. Left out:
+///
+/// - what was only found through another page that was not reached either:
+///   that one stands for them;
+/// - a page a sitemap still lists (it is merely not in this week's sample);
+/// - the later pages of a paginated list.
+///
+/// Call before [`delete_unreached`].
+pub async fn unreached_gone(
+    conn: &mut SqliteConnection,
+    site_id: i64,
+    seq: i64,
+) -> sqlx::Result<Vec<GonePage>> {
+    sqlx::query_as(
+        "SELECT p.path, p.title
+           FROM pages p LEFT JOIN pages s ON s.id = p.source_page_id
+          WHERE p.site_id = ? AND p.crawl_seq < ?
+            AND p.status BETWEEN 200 AND 299
+            AND p.in_sitemap = 0 AND p.source_kind != 'pagination'
+            AND (s.id IS NULL OR s.crawl_seq >= ?)
+          ORDER BY p.path",
+    )
+    .bind(site_id)
+    .bind(seq)
+    .bind(seq)
+    .fetch_all(conn)
+    .await
+}
+
 /// Deletes the pages of a site that crawl number `seq` did not reach, with
 /// their issues. Returns how many there were.
 pub async fn delete_unreached(

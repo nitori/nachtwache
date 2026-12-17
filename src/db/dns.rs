@@ -74,8 +74,8 @@ pub async fn set_next_check(
 }
 
 /// Stores what a lookup of one name and type found. The first answer is the
-/// starting point; every later one that differs is a change. Returns whether
-/// it was one.
+/// starting point; every later one that differs is a change. Returns the
+/// values before a change, and `None` if it was none.
 pub async fn record(
     conn: &mut SqliteConnection,
     site_id: i64,
@@ -83,7 +83,7 @@ pub async fn record(
     record_type: &str,
     values: &[String],
     now: UnixSeconds,
-) -> sqlx::Result<bool> {
+) -> sqlx::Result<Option<Vec<String>>> {
     let known: Option<Json<Vec<String>>> = sqlx::query_scalar(
         "SELECT rdata FROM dns_records WHERE site_id = ? AND name = ? AND record_type = ?",
     )
@@ -106,7 +106,7 @@ pub async fn record(
         .bind(now)
         .execute(conn)
         .await?;
-        return Ok(false);
+        return Ok(None);
     };
 
     let changed = old != values;
@@ -139,7 +139,7 @@ pub async fn record(
         .execute(conn)
         .await?;
     }
-    Ok(changed)
+    Ok(changed.then_some(old))
 }
 
 /// A page of the records a site has right now, plus their number. Names and

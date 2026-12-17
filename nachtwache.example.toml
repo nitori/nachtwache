@@ -41,3 +41,30 @@ var_dir = "var"
 # Hours from the start of one crawl of a site to the start of the next. A crawl
 # that takes longer is followed by the next one directly.
 # rescan_after_h = 24
+
+# --- daily report by email ---
+
+# Once a day one email says what got worse on all sites: new errors and
+# warnings, pages that are gone, changed DNS records. Without a sender or
+# without a recipient no email goes out.
+# report_sender = "nachtwache <nachtwache@example.org>"
+# As an environment variable: a comma-separated list.
+# report_recipients = ["ops@example.org"]
+
+# When it goes out, and the time zone that is meant.
+# report_time = "07:00"
+# report_timezone = "Europe/Berlin"
+
+# The email is handed to the server's sendmail.
+# sendmail_path = "/usr/sbin/sendmail"
+
+# Optional: send it through a mail server instead (where there is no
+# sendmail, as in the container image).
+# smtp_host = "smtp.example.org"
+# Without a user name the server is used without logging in.
+# smtp_username = ""
+# smtp_password = ""
+# starttls (port 587), tls (port 465) or none (port 25, for a local relay).
+# smtp_tls = "starttls"
+# Only if the server listens on another port than the usual one of smtp_tls.
+# smtp_port = 587

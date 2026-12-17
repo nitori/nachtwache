@@ -6,6 +6,7 @@ use nachtwache::app::AppState;
 use nachtwache::config::Config;
 use nachtwache::crawl::Crawler;
 use nachtwache::dns;
+use nachtwache::report;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -30,11 +31,18 @@ async fn main() -> anyhow::Result<()> {
     let crawler = Crawler::new(pool.clone(), &state.config, state.crawler.clone())?;
     let crawler = tokio::spawn(crawler.run());
     let dns = tokio::spawn(dns::run(pool.clone(), state.dns.clone()));
+    let reports = tokio::spawn(report::run(pool.clone(), state.config.clone()));
 
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("cannot listen on {addr}"))?;
-    tracing::info!(%addr, "nachtwache is listening");
+    // As a URL, so a terminal makes it a link. "Every address" is no address
+    // to open; this machine is one of them.
+    let mut url_addr = addr;
+    if url_addr.ip().is_unspecified() {
+        url_addr.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+    }
+    tracing::info!("nachtwache is listening on http://{url_addr}/");
 
     axum::serve(listener, api::router(state))
         .with_graceful_shutdown(shutdown_signal())
@@ -45,8 +53,10 @@ async fn main() -> anyhow::Result<()> {
     // they were for stay due.
     crawler.abort();
     dns.abort();
+    reports.abort();
     let _ = crawler.await;
     let _ = dns.await;
+    let _ = reports.await;
     pool.close().await;
     tracing::info!("stopped");
     Ok(())

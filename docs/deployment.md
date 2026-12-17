@@ -126,12 +126,34 @@ file. This changes
 the configuration plan in [plan.md](plan.md#6-configuration):
 
 - Every setting can be given as an environment variable
-  (`NACHTWACHE_API_TOKENS`, `NACHTWACHE_SMTP_HOST`, …).
+  (`NACHTWACHE_API_TOKENS`, `NACHTWACHE_REPORT_TIME`, …).
 - `nachtwache.toml` stays optional, for local development. Environment
-  variables win over the file.
+  variables win over the file. A variable that is set to nothing counts as
+  not set.
 - `NACHTWACHE_VAR_DIR` is the data directory; the database is
   `$NACHTWACHE_VAR_DIR/nachtwache.sqlite`.
 - The server binds to `0.0.0.0:$PORT` in the container.
+- The daily report by email ([plan.md](plan.md#11-reports)):
+
+  | Variable                       | Example                                |
+  |--------------------------------|----------------------------------------|
+  | `NACHTWACHE_REPORT_SENDER`     | `nachtwache <nachtwache@example.org>`  |
+  | `NACHTWACHE_REPORT_RECIPIENTS` | `ops@example.org,dev@example.org`      |
+  | `NACHTWACHE_REPORT_TIME`       | `8:00` (default `07:00`)               |
+  | `NACHTWACHE_REPORT_TIMEZONE`   | `Europe/Berlin` (the default)          |
+  | `NACHTWACHE_SENDMAIL_PATH`     | default `/usr/sbin/sendmail`           |
+  | `NACHTWACHE_SMTP_HOST`         | optional: `smtp.example.org`, used instead of sendmail |
+  | `NACHTWACHE_SMTP_PORT`         | default: the usual port of the TLS mode |
+  | `NACHTWACHE_SMTP_USERNAME`, `NACHTWACHE_SMTP_PASSWORD` | without a user name: no login |
+  | `NACHTWACHE_SMTP_TLS`          | `starttls` (default, 587), `tls` (465), `none` (25) |
+
+  Without a sender or without a recipient no email goes out. With both, the
+  email is handed to `sendmail`, or sent through `NACHTWACHE_SMTP_HOST` if
+  that is set. The image contains no `sendmail`: in the container either set
+  the SMTP variables, or install a sendmail (e.g. `msmtp-mta`) in an image
+  of your own. A wrong address, or neither a sendmail nor an SMTP host,
+  stops the start with a message. The time zone database is compiled into
+  the binary, so the image needs no `tzdata`.
 
 ## 5. Running it
 
@@ -142,8 +164,8 @@ the configuration plan in [plan.md](plan.md#6-configuration):
 - **Health check**: `GET /api/v1/health`.
 - **Routing**: the domain's `/api` path points to the container's port 8000
   ([frontend.md](frontend.md#3-authentication)).
-- **Outgoing traffic**: the container needs to reach the crawled sites and, for
-  the digest, the SMTP server.
+- **Outgoing traffic**: the container needs to reach the crawled sites and, if
+  the report email goes through SMTP, the mail server.
 
 ## 6. Open questions
 

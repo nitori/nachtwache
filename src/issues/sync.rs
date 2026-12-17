@@ -1,13 +1,16 @@
 //! Turning the findings of a scan into issues: a new finding opens an issue,
 //! a known one refreshes it, and an open issue that was not found again is
-//! resolved. Ignore rules are applied on the way in.
+//! resolved. Ignore rules are applied on the way in. A newly opened error or
+//! warning is noted in the site's report.
 
 use sqlx::SqliteConnection;
 
-use super::Finding;
 use super::ignore::RuleSet;
+use super::{Finding, Severity};
 use crate::db;
 use crate::db::issues::{Scope, SeenIssue};
+use crate::db::reports::NewEntry;
+use crate::report::EntryKind;
 use crate::time::UnixSeconds;
 
 /// A page that carries issues.
@@ -129,12 +132,13 @@ async fn store(
 ) -> sqlx::Result<Vec<i64>> {
     let mut ids = Vec::with_capacity(findings.len());
     for finding in findings {
-        let (page_id, ignore_rule_id) = match holder {
+        let (page_id, path, ignore_rule_id) = match holder {
             Holder::Page(page) => (
                 Some(page.page_id),
+                Some(page.path),
                 rules.matching(finding.kind, page.path, &finding.fingerprint),
             ),
-            Holder::Site => (None, None),
+            Holder::Site => (None, None, None),
         };
         let seen = SeenIssue {
             site_id,
@@ -143,7 +147,18 @@ async fn store(
             finding,
             ignore_rule_id,
         };
-        ids.push(db::issues::upsert(conn, &seen, now).await?);
+        let (id, opened) = db::issues::upsert(conn, &seen, now).await?;
+        // A new problem that counts goes into the site's report.
+        if opened && ignore_rule_id.is_none() && finding.severity != Severity::Info {
+            let entry = NewEntry {
+                kind: EntryKind::IssueOpened,
+                path,
+                issue: Some((id, finding.kind, finding.severity)),
+                message: &finding.message,
+            };
+            db::reports::add_entry(conn, site_id, &entry, now).await?;
+        }
+        ids.push(id);
     }
     Ok(ids)
 }

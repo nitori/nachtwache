@@ -12,6 +12,7 @@ pub mod html;
 pub mod issues;
 pub mod origin;
 pub mod page;
+pub mod report;
 pub mod site;
 pub mod size;
 pub mod time;
