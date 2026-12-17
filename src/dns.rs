@@ -18,6 +18,8 @@ use tokio::sync::Notify;
 use url::Url;
 
 use crate::db;
+use crate::db::reports::NewEntry;
+use crate::report::{self, EntryKind};
 use crate::time::{self, UnixSeconds};
 
 /// Seconds between two lookups of a site's records.
@@ -161,7 +163,8 @@ async fn look_up(
 }
 
 /// Stores what the lookups for a site found and sets the time of the next
-/// ones. Returns the number of changes.
+/// ones. Every change is noted in the site's report as well. Returns the
+/// number of changes.
 pub async fn store(
     pool: &SqlitePool,
     site_id: i64,
@@ -176,7 +179,7 @@ pub async fn store(
         return Ok(0);
     }
     for seen in observations {
-        let changed = db::dns::record(
+        let old = db::dns::record(
             &mut tx,
             site_id,
             &seen.name,
@@ -185,7 +188,17 @@ pub async fn store(
             now,
         )
         .await?;
-        changes += u64::from(changed);
+        if let Some(old) = old {
+            changes += 1;
+            let message = report::dns_change(&seen.name, seen.record_type, &old, &seen.values);
+            let entry = NewEntry {
+                kind: EntryKind::DnsChanged,
+                path: None,
+                issue: None,
+                message: &message,
+            };
+            db::reports::add_entry(&mut tx, site_id, &entry, now).await?;
+        }
     }
     tx.commit().await?;
     Ok(changes)

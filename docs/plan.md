@@ -14,7 +14,7 @@ about once a day), runs each response through a set of checkers, and exposes the
 | Fetching   | Plain HTTP with `reqwest`. No JavaScript rendering.                   |
 | Deployment | One self-hosted binary: crawler and API in one process, one SQLite file in `var/`. |
 | Pace       | Per site: a number of pages per minute, 10 by default. Sites are crawled side by side. |
-| Output     | JSON API. Optional email digest.                                      |
+| Output     | JSON API. Optional daily report by email (§11).                       |
 
 Not in scope: uptime monitoring (a separate Uptime Kuma instance does that).
 Not in the first version: checking external links, checking assets (images,
@@ -393,7 +393,7 @@ resolve as the pages are scanned again.
 
 Ignored issues are still recorded, with `ignored` set. They don't count as
 errors or warnings, don't appear as tags, aren't in the default lists and
-aren't emailed, but they can be listed, so nothing is hidden for good. Deleting
+aren't in the report email, but they can be listed, so nothing is hidden for good. Deleting
 a rule brings its issues back at once.
 
 Rules match by path, not by page id, so they survive a page being scrapped and
@@ -581,6 +581,31 @@ CREATE TABLE dns_changes (
 );
 CREATE INDEX dns_changes_site ON dns_changes (site_id, changed_at);
 
+-- Reports, see section 11.
+CREATE TABLE reports (
+    id                INTEGER PRIMARY KEY,
+    site_id           INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+    created_at        INTEGER NOT NULL,
+    crawl_finished_at INTEGER,                      -- the last crawl that ended while it collected
+    pages             INTEGER,                      -- the site's numbers when it was closed
+    errors            INTEGER,
+    warnings          INTEGER,
+    closed_at         INTEGER                       -- NULL = the one that is collecting
+);
+CREATE UNIQUE INDEX reports_open ON reports (site_id) WHERE closed_at IS NULL;
+
+CREATE TABLE report_entries (
+    id          INTEGER PRIMARY KEY,
+    report_id   INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,                      -- issue_opened | page_gone | dns_changed
+    path        TEXT,                               -- the page; NULL = the site as a whole
+    issue_id    INTEGER,                            -- issue_opened only; no foreign key
+    issue_kind  TEXT,
+    severity    TEXT,
+    message     TEXT NOT NULL,                      -- the issue's message, the page's title, the DNS change
+    at          INTEGER NOT NULL
+);
+
 CREATE UNIQUE INDEX issues_open ON issues (site_id, ifnull(page_id, 0), kind, fingerprint)
     WHERE resolved_at IS NULL;
 CREATE INDEX issues_page ON issues (page_id, resolved_at);
@@ -608,7 +633,11 @@ Notes:
 - **Resolved issues** are kept for 90 days (configurable) and then pruned.
   `pages.had_issues` survives the pruning and feeds the scan priority.
 - There is no scan history table and no table of crawls. A page stores its
-  last result only, a site the duration of its last crawl.
+  last result only, a site the duration of its last crawl. The reports (§11)
+  are the one piece of history: a site's numbers per day and what got worse.
+- `issues.notified_at` and `sites.notify_emails` come from the first plan of
+  the email and are not used: the report has its own tables, and its
+  recipients are part of the installation.
 
 ## 6. Configuration
 
@@ -623,10 +652,11 @@ ignore rules) are used by a small static admin frontend hosted on a separate
 Apache server (see [frontend.md](frontend.md)), or by hand with curl.
 
 The settings are flat keys, so each one maps to exactly one environment
-variable: `api_tokens` is `NACHTWACHE_API_TOKENS`, `smtp_host` is
-`NACHTWACHE_SMTP_HOST`. Sources, later ones win: built-in defaults,
+variable: `api_tokens` is `NACHTWACHE_API_TOKENS`, `report_time` is
+`NACHTWACHE_REPORT_TIME`. Sources, later ones win: built-in defaults,
 `nachtwache.toml` (or the file named by `NACHTWACHE_CONFIG`), the environment.
-Lists are comma-separated in the environment.
+Lists are comma-separated in the environment. A variable that is set to
+nothing counts as not set.
 
 Implemented so far (see `nachtwache.example.toml`):
 
@@ -643,26 +673,26 @@ request_timeout_s = 30
 max_body_bytes = "5M"           # of the decompressed HTML; the rest is cut off
                                 # (`page_too_large`). Bytes, or K/M/G in steps of 1024
 rescan_after_h = 24             # from the start of one crawl of a site to the start of the next
+
+# the daily report (section 11); without a sender or without a recipient no email goes out
+report_sender = "nachtwache <nachtwache@example.org>"
+report_recipients = ["ops@example.org"]
+report_time = "07:00"           # when it goes out, e.g. "8:00"
+report_timezone = "Europe/Berlin"
+
+sendmail_path = "/usr/sbin/sendmail"   # the email is handed to it, unless:
+smtp_host = "smtp.example.org"  # optional: send through this server instead
+smtp_port = 587                 # default: the usual port of smtp_tls
+smtp_username = "…"             # without it: no login
+smtp_password = "…"
+smtp_tls = "starttls"           # starttls (587) | tls (465) | none (25)
 ```
 
 Planned, added as the features that need them are built:
 
 ```toml
 resolved_issue_retention_days = 90
-
-smtp_host = "smtp.example.org"   # no host = no emails
-smtp_port = 587
-smtp_username = "…"
-smtp_password = "…"
-smtp_from = "nachtwache <nachtwache@example.org>"
-
-digest_recipients = []      # receive the digest for all sites
-digest_time = "07:00"
-digest_timezone = "Europe/Berlin"
 ```
-
-Email is one daily digest per recipient: the `error` issues opened since the
-last digest, grouped by site. Sites can add recipients of their own.
 
 ## 7. Project structure
 
@@ -687,6 +717,10 @@ nachtwache/
 │   ├── time.rs                 # unix seconds in the database, RFC 3339 in the API
 │   ├── size.rs                 # sizes as people write them: "5M"
 │   ├── dns.rs                  # DNS tracking: which names, the lookups, the daily task
+│   ├── report/
+│   │   ├── mod.rs              # the kinds of entries, closing the reports, the daily task
+│   │   ├── text.rs             # the text of the email
+│   │   └── mail.rs             # sending it: sendmail, or SMTP (lettre)
 │   │
 │   ├── api/
 │   │   ├── mod.rs              # router
@@ -729,13 +763,13 @@ nachtwache/
 │   │   ├── sync.rs             # findings → open / refresh / resolve, on the page and its source
 │   │   └── ignore.rs           # ignore rules: matching and validation
 │   ├── html.rs                 # cached selectors, text excerpts
-│   ├── notify.rs               # daily digest via lettre
 │   └── db/
 │       ├── mod.rs              # pool, WAL, migrations
 │       ├── sites.rs
 │       ├── pages.rs
 │       ├── issues.rs           # issues, tag counts, the issue counters on pages
 │       ├── dns.rs              # DNS records and their changes
+│       ├── reports.rs          # reports and their entries
 │       └── ignore_rules.rs
 └── tests/
     ├── common/                 # the app on a temporary database, driven through its router;
@@ -743,7 +777,8 @@ nachtwache/
     ├── api_sites.rs            # one file per API area
     ├── api_pagination.rs
     ├── crawl.rs                # crawl the local test website end to end
-    └── issues.rs               # issues, tags and ignore rules end to end
+    ├── issues.rs               # issues, tags and ignore rules end to end
+    └── report.rs               # what a crawl notes, the email, how it leaves
 ```
 
 Each checker is tested next to its code with small pieces of HTML.
@@ -764,7 +799,7 @@ Dependencies: `tokio`, `axum`, `tower-http`, `reqwest` (rustls), `sqlx`
 4. **Sitemaps and site-level checks**: robots.txt, sitemaps, `in_sitemap`,
    site-level issues.
 5. **Admin frontend**: the static UI from [frontend.md](frontend.md).
-6. **Email digest** and cleanup jobs (pruning resolved issues).
+6. **Daily report by email** (§11) and cleanup jobs (pruning resolved issues).
 
 ## 9. Open questions
 
@@ -843,10 +878,121 @@ same goes for a moved `A` record or changed name servers.
 **What is not done.**
 - Changes are not issues, and nothing is checked for being right (a valid
   SPF syntax, an address that matches the server). The history is there to be
-  read: in the admin frontend and through the API. Reporting changes belongs
-  to the notifications of milestone 6.
+  read: in the admin frontend and through the API. Every change is also
+  named in the daily report (§11).
 - Services that answer with changing addresses (some CDNs and load balancers)
   produce a change with every difference. If that turns out to be noise, a
   per-site list of names and types to leave out is the remedy.
 - DKIM records are not tracked: their names contain a selector that cannot be
   guessed.
+
+## 11. Reports
+
+Once a day one email says what got worse, for all sites together. It is not
+a list of all issues: those are in the API. It names what is new, and gives
+the numbers of every site. It goes out every day, also when nothing is new.
+
+**Collecting.** Every site has one report that is collecting (`reports`,
+`closed_at IS NULL`). It is made by the first thing there is to note, and
+things are noted where they happen, in the same transaction:
+
+| Entry          | Noted when                                                        |
+|----------------|-------------------------------------------------------------------|
+| `issue_opened` | an `error` or `warning` is opened (`issues::sync`). Not `info`, and not an issue that an ignore rule silences. |
+| `page_gone`    | a crawl ends without having reached a page (`crawl::finish_if_done`), see below |
+| `dns_changed`  | a DNS record differs from the last answer (`dns::store`)           |
+
+The numbers of a site are not collected. They are taken when the report is
+closed (below).
+
+**Pages that are gone.** A page that starts to answer 404 gets a `not_found`
+issue and is reported through it. `page_gone` is for the other way a page
+goes: nothing leads to it any more, so the crawl does not reach it and
+scraps it. Not every scrapped page is worth a line:
+
+- only a page that answered with 2xx at its last scan: a broken page was
+  reported when it broke, a redirect is no loss;
+- only a page whose own link is gone (its source page was reached and no
+  longer leads to it) or that the sitemap no longer lists. What was only
+  found through a page that is scrapped as well is left out; that page stands
+  for them;
+- not a page a sitemap still lists: it is a record that is not in this
+  week's sample (§3);
+- not the later pages of a paginated list.
+
+A newly found page that works is not noted at all.
+
+**The email.** At `report_time` (in `report_timezone`) the reports of all
+sites are closed, and together they become one plain-text email. A site that
+has nothing collecting gets a report at that moment, so every site has one
+per day. Each report is closed with the numbers the site has right then: its
+pages and its open errors and warnings that count (site-level issues
+included). What happens after that goes into the next reports, so everything
+is reported once.
+
+```
+Subject: nachtwache: 2 new errors, 1 page gone, 1 DNS change on 2 sites
+
+Customer A (https://www.example.org)
+  412 pages (-3), 5 errors (+2), 12 warnings
+  New issues: 2 errors
+    error    /produkte/alt  not_found: …
+    error    /produkte/  broken_link: …
+  Pages gone: 1
+    /team/mueller  (Team: Müller)
+
+https://www.example.net
+  96 pages, 0 errors, 1 warning, crawl running
+  DNS changes: 1
+    example.net TXT: removed "v=spf1 -all"; added "v=spf1 ~all"
+
+Nothing new on the other 40 sites:
+  Customer B: 3 errors, 12 warnings
+  Customer C: 1 error (-1), 0 warnings
+  38 without errors and warnings
+
+All 42 sites: 12345 pages, 23 errors, 110 warnings.
+```
+
+- The sites with something new come first, those with the most new errors
+  at the top.
+- The other sites are one line each if they have open errors or warnings,
+  and are only counted if they have none.
+- On a day on which nothing is new, the email is that list and the totals,
+  with the subject `nachtwache: nothing new, 23 errors and 110 warnings open`.
+  Without any site there is no email.
+- The numbers carry the difference to the site's report of the day before.
+- A site in the middle of a crawl is in the email like any other, marked
+  `crawl running`. Its issues are those of the last crawl as far as this
+  one has not looked yet, so the numbers are valid at any moment; only the
+  page count still includes pages the crawl may scrap at its end. What the
+  crawl finds after the email is in the next one.
+- Of each kind at most 10 lines are listed per site; the rest is counted
+  ("… and 12 more"). A new site's first crawl therefore stays short.
+- A new issue that is resolved or ignored again when the email is made is
+  not listed, only counted ("2 more came and went"). A site with nothing
+  else counts as having nothing new.
+- The last line has the numbers across all sites.
+
+**Sending.**
+- The email goes out only if `report_sender` and at least one of
+  `report_recipients` are set. Without them the reports are closed every day
+  all the same.
+- It is handed to the server's `sendmail` (`sendmail_path`, called as
+  `sendmail -i -f <sender> -- <recipients>` with the email on its input).
+  SMTP is the option for where there is none, as in the container image:
+  with `smtp_host` set the email goes through that server and `sendmail` is
+  not used. With a sender and a recipient but neither a `sendmail` at the
+  path nor an `smtp_host`, the app does not start.
+- A failed delivery is tried again three times, 10 minutes apart, and then
+  given up with an error in the log. The entries stay in the database.
+- The schedule is the app's own (`report::run`); no cron job is needed. A
+  process that is not running at `report_time` sends nothing that day, and
+  the next email covers both days.
+- Closed reports are kept for 90 days.
+
+**What is not done.**
+- No API endpoint for the reports yet; the tables are there for one.
+- No recipients per site. `sites.notify_emails` from the first plan is
+  stored and not used.
+- Nothing is said about what got better, other than through the numbers.

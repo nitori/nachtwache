@@ -12,7 +12,9 @@ fastrand = "2.5.0"
 figment = { version = "0.10.19", features = ["toml", "env"] }
 flate2 = "1.1.11"
 hickory-resolver = "0.26.4"
-jiff = "1.1.0"
+# The time zone database is compiled in: the container image has no tzdata.
+jiff = { version = "1.1.0", features = ["tzdb-bundle-always"] }
+lettre = { version = "0.11.24", default-features = false, features = ["aws-lc-rs", "builder", "hostname", "rustls-platform-verifier", "sendmail-transport", "smtp-transport", "tokio1-rustls"] }
 psl = "2.1.276"
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["brotli", "charset", "deflate", "gzip", "http2", "rustls"] }

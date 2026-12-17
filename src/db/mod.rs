@@ -5,6 +5,7 @@ pub mod dns;
 pub mod ignore_rules;
 pub mod issues;
 pub mod pages;
+pub mod reports;
 pub mod sites;
 
 use std::path::Path;

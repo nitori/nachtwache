@@ -21,6 +21,8 @@ use tokio::task::{AbortHandle, JoinSet};
 use crate::config::Config;
 use crate::db;
 use crate::db::pages::PageRow;
+use crate::db::reports::NewEntry;
+use crate::report::EntryKind;
 use crate::time::UnixSeconds;
 use fetch::Fetcher;
 use scan::{ScanContext, ScanOutcome};
@@ -45,7 +47,7 @@ pub async fn begin(
 
 /// Ends the running crawl of a site, if every page it reached has been
 /// scanned: the pages it did not reach are deleted with their issues, and
-/// the time it took is noted. Returns whether it ended.
+/// the time it took is noted. The site's report gets the pages that are gone. Returns whether it ended.
 pub async fn finish_if_done(db: &SqlitePool, site_id: i64, now: UnixSeconds) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
     let Some(site) = db::sites::get_in(&mut tx, site_id).await? else {
@@ -54,6 +56,15 @@ pub async fn finish_if_done(db: &SqlitePool, site_id: i64, now: UnixSeconds) -> 
     if !site.crawl_running() || db::pages::has_pending(&mut tx, site_id).await? {
         return Ok(false);
     }
+    for page in db::pages::unreached_gone(&mut tx, site_id, site.crawl_seq).await? {
+        let entry = NewEntry {
+            kind: EntryKind::PageGone,
+            path: Some(&page.path),
+            issue: None,
+            message: page.title.as_deref().unwrap_or(""),
+        };
+        db::reports::add_entry(&mut tx, site_id, &entry, now).await?;
+    }
     let removed = db::pages::delete_unreached(&mut tx, site_id, site.crawl_seq).await?;
     if removed > 0 {
         // Issues about links to the deleted pages went with them.
@@ -61,6 +72,7 @@ pub async fn finish_if_done(db: &SqlitePool, site_id: i64, now: UnixSeconds) -> 
     }
     let pages = db::pages::count_reached(&mut tx, site_id, site.crawl_seq).await?;
     db::sites::finish_crawl(&mut tx, site_id, pages, now).await?;
+    db::reports::crawl_ended(&mut tx, site_id, now).await?;
     tx.commit().await?;
     tracing::debug!(site_id, pages, removed, "crawl finished");
     Ok(true)

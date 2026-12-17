@@ -18,9 +18,9 @@ endpoints, the crawl loop (fetching, link discovery, sources and scrapping,
 scheduling, retries and throttling) with the page endpoints, the checkers
 with issues, tags and ignore rules, robots.txt, sitemaps and site-level
 issues, and the admin frontend in `ui/`. DNS tracking (`docs/plan.md` §10)
-is implemented as well. The container image and its GitHub
-workflow exist (`docs/deployment.md`). Not yet: the email digest and pruning
-of resolved issues.
+and the daily report by email (`docs/plan.md` §11) are implemented as well.
+The container image and its GitHub
+workflow exist (`docs/deployment.md`). Not yet: pruning of resolved issues.
 The design lives in `docs/` and should be read before writing code.
 
 ## Docs
@@ -50,6 +50,10 @@ When a design decision changes, update the matching doc in the same change.
 - **DNS tracking** is apart from the crawl: a task of its own (`dns::run`)
   that stores what it finds through `dns::store`. Changes are history, not
   issues.
+- **Reports** collect what gets worse where it happens (a new error or
+  warning, a page gone, a DNS change) and are closed once a day, with each
+  site's numbers at that moment, into one email for all sites
+  (`report::run`, `report::close`). It goes out every day.
 - **Checkers** get the fetched and once-parsed page and emit findings. Findings
   become issues that open and resolve by themselves.
 - **Tags** are the kinds of a page's open issues. **Ignore rules** silence
@@ -65,7 +69,7 @@ table of all links, uptime probes) were dropped on purpose.
 ## Stack
 
 Rust (edition 2024), `tokio`, `axum`, `reqwest` (rustls), `sqlx` with SQLite,
-`scraper`. One binary, one SQLite file in `var/`.
+`scraper`, `lettre`. One binary, one SQLite file in `var/`.
 
 ## Working in this repo
 
@@ -87,13 +91,16 @@ Rust (edition 2024), `tokio`, `axum`, `reqwest` (rustls), `sqlx` with SQLite,
   `query_as`) and knows nothing about HTTP. Queries are runtime-checked, so no
   database is needed at build time.
 - Domain logic that is neither (origin, site settings, crawler, checkers,
-  issues, DNS tracking) lives in its own top-level modules with unit tests next to it.
+  issues, DNS tracking, reports) lives in its own top-level modules with unit tests next to it.
 - A checker is a pure function in `checks/` over the `PageContext`, listed in
   `checks::CHECKERS`. A new kind of issue also goes into `issues::kind`, the
   table in `docs/plan.md` §4 and, if its details matter, `docs/api.md`.
 - `issues::sync` is the only place that opens and resolves issues. Whoever
   changes issues refreshes the counters on the pages they touched
   (`db::issues::refresh_page_counters`).
+- What goes into a report is noted with `db::reports::add_entry` in the
+  transaction that makes the change. The text of the email is a pure
+  function (`report::text::render`) with its tests next to it.
 - Every list endpoint takes the `ListQuery` extractor and returns
   `query.envelope(items, total)`.
 - API tests go through the router in `tests/`, one file per API area, using

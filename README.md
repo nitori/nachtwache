@@ -34,9 +34,12 @@ mostly TYPO3 and WordPress, without looking at each one by hand.
   record, are looked up once a day. Every change is kept, so a lost SPF record
   or a moved address can be traced. Development and staging sites are left out.
 - **Lets you silence what is intended** with ignore rules per site.
+- **Sends one email a day** for all sites, if you configure a sender and a
+  recipient: what got worse since the last one (new errors and warnings,
+  pages that are gone, changed DNS records) and the open errors and warnings
+  of each site. It comes every day, also when nothing is new.
 
-Uptime monitoring is not in scope. The email digest of new issues is planned
-but not built yet.
+Uptime monitoring is not in scope.
 
 ## Running it
 

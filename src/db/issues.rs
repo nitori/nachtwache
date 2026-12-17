@@ -139,26 +139,43 @@ pub struct TagCount {
 // --- writing ----------------------------------------------------------------
 
 /// Opens an issue for a finding, or refreshes the open issue of the same kind
-/// and fingerprint on the same page. Returns the issue's id.
+/// and fingerprint on the same page. Returns the issue's id and whether it
+/// was opened by this call.
 pub async fn upsert(
     conn: &mut SqliteConnection,
     seen: &SeenIssue<'_>,
     now: UnixSeconds,
-) -> sqlx::Result<i64> {
+) -> sqlx::Result<(i64, bool)> {
     let finding = seen.finding;
-    sqlx::query_scalar(
+    let known = sqlx::query_scalar(
+        "UPDATE issues SET
+             severity = ?, message = ?, details = ?, related_page_id = ?, last_seen_at = ?,
+             ignored = ?, ignore_rule_id = ?
+         WHERE site_id = ? AND ifnull(page_id, 0) = ifnull(?, 0) AND kind = ? AND fingerprint = ?
+           AND resolved_at IS NULL
+         RETURNING id",
+    )
+    .bind(finding.severity.as_str())
+    .bind(finding.message.as_str())
+    .bind(Json(&finding.details))
+    .bind(seen.related_page_id)
+    .bind(now)
+    .bind(seen.ignore_rule_id.is_some())
+    .bind(seen.ignore_rule_id)
+    .bind(seen.site_id)
+    .bind(seen.page_id)
+    .bind(finding.kind)
+    .bind(finding.fingerprint.as_str())
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(id) = known {
+        return Ok((id, false));
+    }
+
+    let id = sqlx::query_scalar(
         "INSERT INTO issues (site_id, page_id, kind, severity, fingerprint, message, details,
                              related_page_id, first_seen_at, last_seen_at, ignored, ignore_rule_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (site_id, ifnull(page_id, 0), kind, fingerprint) WHERE resolved_at IS NULL
-         DO UPDATE SET
-             severity = excluded.severity,
-             message = excluded.message,
-             details = excluded.details,
-             related_page_id = excluded.related_page_id,
-             last_seen_at = excluded.last_seen_at,
-             ignored = excluded.ignored,
-             ignore_rule_id = excluded.ignore_rule_id
          RETURNING id",
     )
     .bind(seen.site_id)
@@ -174,7 +191,8 @@ pub async fn upsert(
     .bind(seen.ignore_rule_id.is_some())
     .bind(seen.ignore_rule_id)
     .fetch_one(conn)
-    .await
+    .await?;
+    Ok((id, true))
 }
 
 /// Resolves the open issues of a scope that were not seen again. Returns the

@@ -59,6 +59,53 @@ pub struct Config {
     /// Hours from the start of one crawl of a site to the start of the next.
     /// A crawl that takes longer is followed by the next one directly.
     pub rescan_after_h: i64,
+
+    /// The sender of the report email, e.g. `nachtwache <nachtwache@example.org>`.
+    /// Without a sender or without a recipient no email goes out.
+    pub report_sender: Option<String>,
+    /// Who gets the report email. In the environment: comma-separated.
+    #[serde(deserialize_with = "list_or_comma_separated")]
+    pub report_recipients: Vec<String>,
+    /// The time of day at which the report goes out, e.g. `8:00`.
+    pub report_time: String,
+    /// The time zone `report_time` is meant in, e.g. `Europe/Berlin`.
+    pub report_timezone: String,
+
+    /// The program the report email is handed to, called like `sendmail`.
+    /// Not used if `smtp_host` is set.
+    pub sendmail_path: PathBuf,
+
+    /// Optional: a mail server to send the report through instead of `sendmail`.
+    pub smtp_host: Option<String>,
+    /// Without it: the usual port of `smtp_tls`.
+    pub smtp_port: Option<u16>,
+    /// Without a user name the mail server is used without logging in.
+    pub smtp_username: Option<String>,
+    pub smtp_password: Option<String>,
+    pub smtp_tls: SmtpTls,
+}
+
+/// How the connection to the mail server is secured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmtpTls {
+    /// Starts in plain text and switches to TLS (port 587).
+    #[default]
+    Starttls,
+    /// TLS from the first byte (port 465).
+    Tls,
+    /// No encryption, for a relay on the same host or network (port 25).
+    None,
+}
+
+impl SmtpTls {
+    pub fn default_port(self) -> u16 {
+        match self {
+            Self::Starttls => 587,
+            Self::Tls => 465,
+            Self::None => 25,
+        }
+    }
 }
 
 impl Default for Config {
@@ -74,6 +121,16 @@ impl Default for Config {
             request_timeout_s: 30,
             max_body_bytes: 5 * 1024 * 1024,
             rescan_after_h: 24,
+            report_sender: None,
+            report_recipients: Vec::new(),
+            report_time: "07:00".to_owned(),
+            report_timezone: "Europe/Berlin".to_owned(),
+            sendmail_path: PathBuf::from("/usr/sbin/sendmail"),
+            smtp_host: None,
+            smtp_port: None,
+            smtp_username: None,
+            smtp_password: None,
+            smtp_tls: SmtpTls::default(),
         }
     }
 }
@@ -87,7 +144,11 @@ impl Config {
 
         let config: Config = Figment::from(Serialized::defaults(Config::default()))
             .merge(Toml::file(&file))
-            .merge(Env::prefixed(ENV_PREFIX).ignore(&["config"]))
+            .merge(
+                Env::prefixed(ENV_PREFIX)
+                    .ignore(&["config"])
+                    .filter(|key| !env_is_empty(key.as_str())),
+            )
             .extract()
             .context("invalid configuration")?;
 
@@ -128,6 +189,21 @@ impl Config {
         if self.rescan_after_h < 1 {
             bail!("rescan_after_h must be at least 1");
         }
+        if crate::report::parse_time(&self.report_time).is_none() {
+            bail!(
+                "report_time: `{}` is not a time of day like 8:00",
+                self.report_time
+            );
+        }
+        if jiff::tz::TimeZone::get(&self.report_timezone).is_err() {
+            bail!(
+                "report_timezone: `{}` is not a time zone like Europe/Berlin",
+                self.report_timezone
+            );
+        }
+        // Builds the mailer once to find wrong addresses and a missing sendmail
+        // at the start and not at the time of the first report.
+        crate::report::mail::Mailer::from_config(self)?;
         Ok(())
     }
 
@@ -152,6 +228,17 @@ impl Config {
     pub fn database_path(&self) -> PathBuf {
         Path::new(&self.var_dir).join(DATABASE_FILE)
     }
+}
+
+/// Whether the environment variable of a setting is set to nothing. Such a
+/// variable counts as not set: a script or a container platform can list
+/// every variable and leave some empty.
+fn env_is_empty(key: &str) -> bool {
+    let name = format!("{ENV_PREFIX}{key}");
+    std::env::vars_os().any(|(var, value)| {
+        var.to_string_lossy().eq_ignore_ascii_case(&name)
+            && value.to_string_lossy().trim().is_empty()
+    })
 }
 
 /// Accepts `["a", "b"]` (TOML) as well as `"a,b"` (environment variable).
@@ -253,6 +340,54 @@ mod tests {
         ] {
             assert!(with(bad).validate().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_report_needs_a_valid_time_zone_and_addresses() {
+        let with = |settings: &str| {
+            from_toml(&format!(
+                "api_tokens = [\"first-token-0123456789\"]\n{settings}"
+            ))
+        };
+        assert!(with("").validate().is_ok());
+        assert!(with(r#"report_time = "8:00""#).validate().is_ok());
+        assert!(with(r#"report_time = "8""#).validate().is_err());
+        assert!(with(r#"report_timezone = "Berlin""#).validate().is_err());
+
+        // A sender alone or a recipient alone switches the email off.
+        assert!(
+            with(r#"report_sender = "nachtwache@example.org""#)
+                .validate()
+                .is_ok()
+        );
+        // The test binary stands in for a sendmail that exists.
+        let sendmail = std::env::current_exe().unwrap();
+        let sendmail = sendmail.to_str().unwrap().replace('\\', "/");
+        let both = format!(
+            r#"report_sender = "nachtwache <nachtwache@example.org>"
+               report_recipients = "a@example.org, b@example.org"
+               sendmail_path = "{sendmail}""#
+        );
+        let complete = with(&both);
+        assert!(complete.validate().is_ok());
+        assert_eq!(complete.report_recipients.len(), 2);
+        // Both without a sendmail is a mistake, unless a mail server is named.
+        let no_sendmail = r#"report_sender = "nachtwache@example.org"
+                             report_recipients = ["a@example.org"]
+                             sendmail_path = "/no/such/sendmail""#;
+        assert!(with(no_sendmail).validate().is_err());
+        assert!(
+            with(&format!(
+                "{no_sendmail}\nsmtp_host = \"smtp.example.org\"\nsmtp_tls = \"none\"\nsmtp_port = 1025"
+            ))
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            with(&both.replace("nachtwache <nachtwache@example.org>", "not an address"))
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]
