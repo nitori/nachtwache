@@ -4,6 +4,7 @@
 import { init } from './api.js';
 import { errorBox } from './util.js';
 import { allIssuesView } from './views/issues.js';
+import { reportView } from './views/report.js';
 import { siteView } from './views/site.js';
 import { sitesView } from './views/sites.js';
 
@@ -14,6 +15,7 @@ import { sitesView } from './views/sites.js';
 const routes = [
   [/^\/sites$/, sitesView],
   [/^\/issues$/, allIssuesView],
+  [/^\/report$/, reportView],
   [/^\/sites\/(\d+)$/, (context, id) => siteView(context, id, 'pages')],
   [/^\/sites\/(\d+)\/pages\/(\d+)$/, (context, id, pageId) => siteView(context, id, 'pages', pageId)],
   [/^\/sites\/(\d+)\/(pages|issues|dns|ignore-rules|settings)$/, siteView],

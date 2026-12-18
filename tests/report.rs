@@ -332,6 +332,101 @@ async fn with_a_mail_server_the_email_goes_through_smtp() {
     assert!(received.contains("New issues: 1 error"), "{received}");
 }
 
+#[tokio::test]
+async fn the_api_shows_the_settings_and_the_length_of_the_password() {
+    let app = TestApp::with_config(|config| {
+        config.report_sender = Some("nachtwache <nachtwache@example.org>".to_owned());
+        config.report_recipients = vec!["a@example.org".to_owned()];
+        config.report_time = "8:00".to_owned();
+        config.smtp_host = Some("smtp.example.org".to_owned());
+        config.smtp_tls = SmtpTls::Tls;
+        config.smtp_username = Some("user".to_owned());
+        config.smtp_password = Some("s3cret-päss".to_owned());
+    })
+    .await;
+
+    let (status, body) = app.get("/api/v1/report").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], true);
+    assert_eq!(body["problem"], json!(null));
+    assert_eq!(body["sender"], "nachtwache <nachtwache@example.org>");
+    assert_eq!(body["recipients"], json!(["a@example.org"]));
+    assert_eq!(body["time"], "8:00");
+    assert_eq!(body["timezone"], "Europe/Berlin");
+    assert!(body["next_report_at"].is_string(), "{body}");
+    assert_eq!(body["transport"], "smtp");
+    assert_eq!(
+        body["smtp"],
+        json!({
+            "host": "smtp.example.org",
+            "port": 465,
+            "tls": "tls",
+            "username": "user",
+            "password_length": 11,
+        })
+    );
+    // The password itself is nowhere in the answer.
+    assert!(!body.to_string().contains("s3cret"), "{body}");
+
+    // It is not for everyone.
+    let (status, _) = app
+        .send(axum::http::Method::GET, "/api/v1/report", None, None)
+        .await;
+    assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn the_api_says_why_no_email_goes_out() {
+    let app = TestApp::new().await;
+    let (_, body) = app.get("/api/v1/report").await;
+    assert_eq!(body["enabled"], false);
+    assert_eq!(body["problem"], "No sender is set (report_sender).");
+    assert_eq!(body["transport"], "sendmail");
+    assert_eq!(body["smtp"]["password_length"], json!(null));
+
+    let (status, body) = app.post_empty("/api/v1/report/test").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["sent"], false);
+    assert!(
+        body["error"].as_str().unwrap().contains("no sender"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_test_email_goes_out_or_says_what_went_wrong() {
+    let (port, received) = mail_server().await;
+    let app = TestApp::with_config(|config| {
+        config.report_sender = Some("nachtwache@example.org".to_owned());
+        config.report_recipients = vec!["a@example.org".to_owned()];
+        config.smtp_host = Some("127.0.0.1".to_owned());
+        config.smtp_port = Some(port);
+        config.smtp_tls = SmtpTls::None;
+    })
+    .await;
+
+    let (status, body) = app.post_empty("/api/v1/report/test").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "sent": true, "error": null }));
+    let received = received.await.unwrap();
+    assert!(received.contains("RCPT TO:<a@example.org>"), "{received}");
+    assert!(
+        received.contains("Subject: nachtwache: test email"),
+        "{received}"
+    );
+
+    // The mail server is gone now: the answer carries the reason.
+    let (status, body) = app.post_empty("/api/v1/report/test").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["sent"], false);
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("the mail server did not take the email: "),
+        "{error}"
+    );
+    assert!(error.len() > 45, "{error}");
+}
+
 #[test]
 fn without_a_sender_or_a_recipient_no_email_goes_out() {
     let sender_only = Config {

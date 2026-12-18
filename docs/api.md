@@ -84,6 +84,9 @@ Status: draft. Concepts (site, page, issue, tag, states) are defined in
 |        | **Across sites**                        |                                                 |
 | GET    | `/issues`                               | Issues of all sites                             |
 | GET    | `/kinds`                                | Every kind of issue there is                    |
+|        | **Report email**                        |                                                 |
+| GET    | `/report`                               | How the daily report email is set up            |
+| POST   | `/report/test`                          | Send a test email the way the report goes       |
 
 ---
 
@@ -563,6 +566,60 @@ Query: `name`, `type`, `limit`, `offset`.
 Looks the records up again now instead of at their daily time. Returns `202`
 without a body; the lookups take a few seconds. `409` for a site with
 `expect_noindex`, whose records are not tracked.
+
+---
+
+## Report email
+
+The daily report ([plan.md](plan.md#11-reports)) is set up in the
+installation's configuration. These two endpoints are for finding out why
+it does not arrive.
+
+### `GET /report`
+The settings as the running process has them.
+
+```json
+{
+  "enabled": true,
+  "problem": null,
+  "sender": "nachtwache <nachtwache@example.org>",
+  "recipients": ["ops@example.org"],
+  "time": "8:00",
+  "timezone": "Europe/Berlin",
+  "next_report_at": "2026-12-19T07:00:00Z",
+  "transport": "smtp",
+  "sendmail": { "path": "/usr/sbin/sendmail", "exists": false },
+  "smtp": {
+    "host": "smtp.example.org",
+    "port": 465,
+    "tls": "tls",
+    "username": "nachtwache",
+    "password_length": 16
+  }
+}
+```
+
+- `enabled`: whether the report goes out by email. If not, `problem` says
+  why: no sender, no recipient, or no way out.
+- `transport`: `smtp` if a host is set, otherwise `sendmail`.
+- `smtp.port` is the port that is used: the configured one, or the usual one
+  of `smtp.tls`.
+- The password is never returned. `password_length` is its number of
+  characters, `null` if none is set: enough to see whether it arrived whole.
+
+### `POST /report/test`
+Sends a short test email from the sender to the recipients, the way the
+report goes. No body. The answer waits for the delivery, up to about a
+minute. It is `200` either way, because a failure is what the caller asks
+about:
+
+```json
+{ "sent": false, "error": "the mail server did not take the email: …" }
+```
+
+`error` carries everything the mail server or `sendmail` said, and is `null`
+when the email was handed over. That is no proof of arrival: a mail server
+can accept an email and drop it later.
 
 ---
 

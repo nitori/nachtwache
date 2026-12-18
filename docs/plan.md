@@ -733,7 +733,8 @@ nachtwache/
 │   │   ├── pages.rs            # page list, page detail, tags
 │   │   ├── issues.rs           # issue lists, per site and across sites
 │   │   ├── ignore_rules.rs     # ignore rules, "ignore this issue"
-│   │   └── dns.rs              # DNS records and their changes
+│   │   ├── dns.rs              # DNS records and their changes
+│   │   └── report.rs           # the report's settings, a test email
 │   │
 │   ├── crawl/
 │   │   ├── mod.rs              # Crawler: one worker per site, reacts to create/delete/start/stop;
@@ -992,7 +993,9 @@ All 42 sites: 12345 pages, 23 errors, 110 warnings.
 - Closed reports are kept for 90 days.
 
 **What is not done.**
-- No API endpoint for the reports yet; the tables are there for one.
+- No API endpoint for the reports themselves yet; the tables are there for
+  one. The API shows the settings and sends a test email (`/report`,
+  [api.md](api.md#report-email)).
 - No recipients per site. `sites.notify_emails` from the first plan is
   stored and not used.
 - Nothing is said about what got better, other than through the numbers.

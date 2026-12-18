@@ -11,6 +11,7 @@ mod ignore_rules;
 mod issues;
 mod pages;
 pub mod pagination;
+mod report;
 mod sites;
 mod system;
 
@@ -36,6 +37,7 @@ pub fn router(state: AppState) -> Router {
         .merge(issues::routes())
         .merge(ignore_rules::routes())
         .merge(dns::routes())
+        .merge(report::routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_token,

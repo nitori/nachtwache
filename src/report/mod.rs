@@ -118,6 +118,15 @@ pub fn next_run(now: &ZonedDateTime, at: Time) -> Result<ZonedDateTime, jiff::Er
         .to_zoned_datetime(zone.clone())
 }
 
+/// When the next report goes out by the configuration. `None` if its time
+/// or time zone cannot be read.
+pub fn next_report_at(config: &Config) -> Option<UnixSeconds> {
+    let at = parse_time(&config.report_time)?;
+    let zone = TimeZone::get(&config.report_timezone).ok()?;
+    let now = ZonedDateTime::now().with_time_zone(zone);
+    Some(next_run(&now, at).ok()?.timestamp().as_second())
+}
+
 /// Closes the reports of all sites and puts them into one email: what is
 /// new on each site, and the numbers of all of them. `None` only if there
 /// is no site. What happens from now on goes into the next reports.

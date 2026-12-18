@@ -200,6 +200,11 @@ main {
   margin: 1rem 0 0;
 }
 
+/* The facts share the whole width instead of leaving empty columns. */
+.facts.stretch {
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+}
+
 .facts dt {
   color: var(--muted);
   font-size: 0.8rem;

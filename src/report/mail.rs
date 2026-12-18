@@ -118,6 +118,16 @@ fn smtp(config: &Config, host: &str) -> anyhow::Result<AsyncSmtpTransport<Tokio1
     Ok(builder.build())
 }
 
+/// An email that says nothing but that sending works.
+pub fn test_mail() -> Mail {
+    Mail {
+        subject: "nachtwache: test email".to_owned(),
+        body: "This is a test of the settings of nachtwache's daily report.\n\
+               If you can read it, the report will reach you the same way.\n"
+            .to_owned(),
+    }
+}
+
 /// Reads `ops@example.org` or `nachtwache <ops@example.org>`.
 fn mailbox(value: &str) -> anyhow::Result<Mailbox> {
     value

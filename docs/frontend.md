@@ -93,6 +93,15 @@ Routing uses the URL hash (`#/sites/4/pages`), so no server-side routing is need
 - The issue table of the issues tab, across all sites, with a site column.
 - Uses `GET /issues`.
 
+### Report email (`#/report`)
+- The settings of the daily report as the server has them: sender,
+  recipients, time, the next report, and the way out (SMTP host, port,
+  encryption, user name, the length of the password; or the `sendmail` path
+  and whether it is there). Read-only: they belong to the installation.
+- Button **Send test email**; a failure is shown with what the mail server
+  said.
+- Uses `GET /report`, `POST /report/test`.
+
 ### Site (`#/sites/{id}`)
 - Header: state, current page, queued and new pages, the crawl rate, how long
   the last crawl took and for how many pages, when the next one begins, throttling,
@@ -172,6 +181,7 @@ ui/
     │   ├── page.js
     │   ├── issues.js
     │   ├── ignore-rules.js
+    │   ├── report.js
     │   └── settings.js
     └── util.js          # date formatting, escaping, small DOM helpers
 ```
